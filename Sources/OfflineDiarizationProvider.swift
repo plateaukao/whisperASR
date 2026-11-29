@@ -18,7 +18,7 @@ final class OfflineDiarizationModels {
 
     /// Keep the offline bundles separate from the legacy model cache. Both
     /// pipelines can then be selected without replacing one another's files.
-    static var directory: URL {
+    nonisolated static var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("WhisperASR/Models/Diarization-VBx", isDirectory: true)
     }
@@ -61,6 +61,18 @@ final class OfflineDiarizationModels {
 /// stays on this Mac; only model files are downloaded from Hugging Face.
 struct OfflineDiarizationProvider: DiarizationProvider {
     var displayName: String { "On-device (Offline VBx)" }
+
+    var isModelDownloaded: Bool {
+        let repoPath = OfflineDiarizationModels.directory.appendingPathComponent(Repo.diarizer.folderName)
+        let fm = FileManager.default
+        return ModelNames.OfflineDiarizer.requiredModels.allSatisfy { name in
+            let url = repoPath.appendingPathComponent(name)
+            if name.hasSuffix(".mlmodelc") {
+                return fm.fileExists(atPath: url.appendingPathComponent("coremldata.bin").path)
+            }
+            return fm.fileExists(atPath: url.path)
+        }
+    }
 
     func diarize(audioURL: URL,
                  knownSpeakers: [KnownSpeakerSample],

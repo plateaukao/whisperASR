@@ -20,6 +20,18 @@ struct LocalDiarizationProvider: DiarizationProvider {
 
     var displayName: String { "On-device (FluidAudio)" }
 
+    var isModelDownloaded: Bool {
+        let directory = DiarizerModels.defaultModelsDirectory()
+        let fm = FileManager.default
+        return DiarizerModels.requiredModelNames.allSatisfy { name in
+            let url = directory.appendingPathComponent(name)
+            if name.hasSuffix(".mlmodelc") {
+                return fm.fileExists(atPath: url.appendingPathComponent("coremldata.bin").path)
+            }
+            return fm.fileExists(atPath: url.path)
+        }
+    }
+
     func diarize(audioURL: URL,
                  knownSpeakers: [KnownSpeakerSample],
                  progress: @escaping @Sendable (Double) -> Void) async throws -> SpeakerDiarizationResult {

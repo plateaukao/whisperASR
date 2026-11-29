@@ -6,6 +6,32 @@ import Foundation
 struct NemotronDiarizationProvider: DiarizationProvider {
     var displayName: String { "On-device (Nemotron 3, up to 8 speakers)" }
 
+    var isModelDownloaded: Bool {
+        let config = Nemotron3Config.fast128
+        let repoDirectory = MLModelConfigurationUtils.defaultModelsDirectory(for: .nemotron3Diarization)
+        let fm = FileManager.default
+        let markerURL = repoDirectory.appendingPathComponent(ModelNames.Nemotron3.weightsVersionFile)
+        let cachedVersion = (try? String(contentsOf: markerURL, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cachedVersion == ModelNames.Nemotron3.weightsVersion else { return false }
+
+        let modelURL = repoDirectory
+            .appendingPathComponent(config.hubSubdirectory)
+            .appendingPathComponent(config.modelFileName)
+        guard fm.fileExists(atPath: modelURL.appendingPathComponent("coremldata.bin").path) else {
+            return false
+        }
+        guard fm.fileExists(atPath: repoDirectory.appendingPathComponent(ModelNames.Nemotron3.silenceEmbeddingFile).path) else {
+            return false
+        }
+        if config.splitGraph {
+            guard fm.fileExists(atPath: repoDirectory.appendingPathComponent(ModelNames.Nemotron3.preEncodeProjectionFile).path) else {
+                return false
+            }
+        }
+        return true
+    }
+
     func diarize(audioURL: URL, knownSpeakers: [KnownSpeakerSample],
                  progress: @escaping @Sendable (Double) -> Void) async throws -> SpeakerDiarizationResult {
         try await NemotronDiarizationRuntime.shared.diarize(audioURL: audioURL,

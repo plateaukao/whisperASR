@@ -7,6 +7,19 @@ import ArgmaxCore
 struct SpeakerKitDiarizationProvider: DiarizationProvider {
     var displayName: String { "On-device (SpeakerKit / Pyannote)" }
 
+    var isModelDownloaded: Bool {
+        let config = PyannoteConfig(downloadBase: Self.directory.path, verbose: false)
+        let downloader = ArgmaxCore.ModelDownloader(config: config.modelDownloadConfig)
+        let baseURL = downloader.localRepoLocation()
+        let segmenterDir = ModelInfo.segmenter().modelURL(baseURL: baseURL)
+        let embedderDir = ModelInfo.embedder().modelURL(baseURL: baseURL)
+        let pldaDir = ModelInfo.plda().modelURL(baseURL: baseURL)
+        return downloader.modelURLIfExists(inFolder: segmenterDir, named: "SpeakerSegmenter") != nil
+            && downloader.modelURLIfExists(inFolder: embedderDir, named: "SpeakerEmbedderPreprocessor") != nil
+            && downloader.modelURLIfExists(inFolder: embedderDir, named: "SpeakerEmbedder") != nil
+            && downloader.modelURLIfExists(inFolder: pldaDir, named: "PldaProjector") != nil
+    }
+
     static var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("WhisperASR/Models/SpeakerKit", isDirectory: true)

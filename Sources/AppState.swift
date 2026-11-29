@@ -87,7 +87,7 @@ class AppState {
         items.first { $0.id == selectedItemID }
     }
 
-    func addFile(url: URL) {
+    func addFile(url: URL, autoDiarize: Bool = false) {
         guard !items.contains(where: { $0.fileURL == url }) else {
             selectedItemID = items.first { $0.fileURL == url }?.id
             return
@@ -96,11 +96,15 @@ class AppState {
         let item = TranscriptionItem(fileURL: url)
         items.insert(item, at: 0)
         selectedItemID = item.id
+        if autoDiarize {
+            autoDiarizeItemIDs.insert(item.id)
+        }
         TranscriptionStore.save(item)
         enqueueTranscription(for: item)
     }
 
     func retranscribe(_ item: TranscriptionItem) {
+        autoDiarizeItemIDs.remove(item.id)
         cancelDiarization(for: item)
         item.segments = []
         item.diarizationSourceSegments = nil
@@ -183,7 +187,7 @@ class AppState {
                 addFileWithLiveResults(url: url, segments: segments, fullText: fullText,
                                        translatedSegments: translations, translationLanguage: lang)
             } else {
-                addFile(url: url)
+                addFile(url: url, autoDiarize: DiarizationService.isSelectedModelDownloaded())
             }
         } else if hadLiveResults {
             let item = addFileWithLiveResults(
@@ -287,6 +291,9 @@ class AppState {
     /// item cancels its pass instead of letting it label a transcript that no
     /// longer wants it.
     private var diarizationTasks: [UUID: Task<Void, Never>] = [:]
+    /// Items created from finished recordings that should automatically run
+    /// speaker diarization once their post-recording transcription completes.
+    private var autoDiarizeItemIDs: Set<UUID> = []
 
     /// Runs diarization over a finished transcript and labels its segments with
     /// who spoke. Known voices are enrolled first so recognized speakers come back
@@ -358,6 +365,7 @@ class AppState {
     }
 
     func removeItem(_ item: TranscriptionItem) {
+        autoDiarizeItemIDs.remove(item.id)
         cancelDiarization(for: item)
         items.removeAll { $0.id == item.id }
         TranscriptionStore.delete(item)
@@ -413,14 +421,21 @@ class AppState {
                         item.progress = progress
                     }
                 }
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     item.segments = result.segments
                     item.fullText = result.text
                     item.status = .completed
                     TranscriptionStore.save(item)
+                    if let self,
+                       self.autoDiarizeItemIDs.remove(item.id) != nil,
+                       !item.segments.isEmpty,
+                       DiarizationService.isSelectedModelDownloaded() {
+                        self.diarizeItem(item)
+                    }
                 }
             } catch {
-                await MainActor.run {
+                await MainActor.run { [weak self] in
+                    self?.autoDiarizeItemIDs.remove(item.id)
                     item.status = .failed(error.localizedDescription)
                     TranscriptionStore.save(item)
                 }

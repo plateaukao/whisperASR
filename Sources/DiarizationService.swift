@@ -17,6 +17,10 @@ enum DiarizationService {
         return LocalDiarizationProvider()
     }
 
+    static func isSelectedModelDownloaded(defaults: UserDefaults = .standard) -> Bool {
+        provider(defaults: defaults).isModelDownloaded
+    }
+
     private static func identity(_ turn: SpeakerTurn) -> String {
         turn.speakerID?.uuidString ?? turn.label
     }

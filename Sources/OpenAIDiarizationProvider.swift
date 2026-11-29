@@ -19,6 +19,7 @@ struct OpenAIDiarizationProvider: DiarizationProvider {
     private static let maxKnownSpeakers = 4
 
     var displayName: String { "OpenAI (\(Self.model))" }
+    var isModelDownloaded: Bool { false }
 
     func diarize(audioURL: URL,
                  knownSpeakers: [KnownSpeakerSample],

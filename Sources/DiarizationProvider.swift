@@ -53,6 +53,10 @@ enum DiarizationError: LocalizedError {
 protocol DiarizationProvider: Sendable {
     var displayName: String { get }
 
+    /// Whether this provider's on-device model files are already downloaded on disk
+    /// (so running it won't trigger a surprise download or remote upload).
+    var isModelDownloaded: Bool { get }
+
     /// Diarizes an audio file and returns speaker turns.
     /// - Parameters:
     ///   - audioURL: local audio file to analyze.
