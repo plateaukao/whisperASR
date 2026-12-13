@@ -10,7 +10,7 @@ struct SpeakerSummaryView: View {
     @Environment(AppState.self) private var appState
     @State private var showAssignment = false
     @State private var showParticipants = false
-    @State private var isExpanded = true
+    @State private var isExpanded = false
 
     private var stats: [SpeakerStat] {
         SpeakerStats.compute(for: item.segments)

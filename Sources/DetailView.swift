@@ -362,6 +362,7 @@ struct TranscriptContentView: View {
             // in the translation-only pane.
             if !translationOnly, !item.segments.isEmpty {
                 SpeakerSummaryView(item: item)
+                    .id(item.id)
                     .padding(.horizontal)
                     .padding(.top, 8)
             }
