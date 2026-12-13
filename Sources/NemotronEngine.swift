@@ -66,22 +66,27 @@ actor NemotronEngine {
                                    detectedLanguage: Self.baseLanguageCode(detected))
     }
 
-    /// Transcribe a short chunk (live transcription). Times are relative to the
-    /// start of the chunk, matching the whisper transcribeChunk contract.
-    func transcribeChunk(samples: [Float]) async throws -> TranscriptionResult {
+    /// Feed only new samples. Timings stay relative to the current utterance.
+    func appendLive(samples: [Float], utteranceSamples: Int, final: Bool) async throws -> TranscriptionResult {
         guard let manager else {
             throw TranscriptionError.processFailed("Nemotron model not loaded")
         }
-        await manager.reset()
-        _ = try await manager.process(samples: samples)
-        let (text, timings) = try await manager.finishWithTokenTimings()
-        await manager.reset()
+        if !samples.isEmpty { _ = try await manager.process(samples: samples) }
+        let text: String
+        let timings: [TokenTiming]
+        if final {
+            (text, timings) = try await manager.finishWithTokenTimings()
+            await manager.reset()
+        } else {
+            text = await manager.getPartialTranscript()
+            timings = await manager.getTokenTimings()
+        }
 
         var segments = Self.makeSegments(from: timings)
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if segments.isEmpty && !trimmedText.isEmpty {
             segments = [TranscriptionSegment(start: 0,
-                                             end: Double(samples.count) / 16_000.0,
+                                             end: Double(utteranceSamples) / 16_000.0,
                                              text: trimmedText)]
         }
         return TranscriptionResult(text: trimmedText, segments: segments)

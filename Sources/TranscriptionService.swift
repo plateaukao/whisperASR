@@ -20,11 +20,6 @@ final class TranscriptionService: @unchecked Sendable {
     private let whisperQueue = DispatchQueue(label: "com.whisperasr.whisper", qos: .userInitiated)
     /// Core ML / ANE engine for Nemotron model bundles (directory models).
     private let nemotron = NemotronEngine()
-    /// True while a live session runs on the Nemotron engine — blocks the
-    /// "unload nemotron when file-transcribing with whisper" eviction below.
-    private let liveStateLock = NSLock()
-    private var liveNemotronActive = false
-
     /// Which engine the currently selected model runs on.
     private enum ResolvedEngine {
         case whisper(path: String)
@@ -73,25 +68,13 @@ final class TranscriptionService: @unchecked Sendable {
         }
     }
 
-    /// Free the live session's resources when recording ends: the dedicated
-    /// live whisper context (if any), and the Nemotron engine when only the
-    /// live selection was using it.
     func unloadLiveModel() {
-        let wasNemotron = liveStateLock.withLock {
-            let was = liveNemotronActive
-            liveNemotronActive = false
-            return was
-        }
-
         whisperQueue.async {
             if let liveCtx = self.liveCtx {
                 whisper_free(liveCtx)
                 self.liveCtx = nil
                 self.loadedLiveModelPath = nil
             }
-        }
-        if wasNemotron, case .whisper = resolveEngine() {
-            Task { await self.nemotron.unload() }
         }
     }
 
@@ -113,10 +96,7 @@ final class TranscriptionService: @unchecked Sendable {
             try await nemotron.ensureLoaded(directory: URL(fileURLWithPath: directory, isDirectory: true))
             return try await nemotron.transcribe(samples: samples, language: language, onProgress: onProgress)
         }
-        let keepNemotron = liveStateLock.withLock { liveNemotronActive }  // live session is using it
-        if !keepNemotron {
-            Task { await self.nemotron.unload() }
-        }
+        Task { await self.nemotron.unload() }
 
         return try await withCheckedThrowingContinuation { continuation in
             self.whisperQueue.async {
@@ -205,11 +185,6 @@ final class TranscriptionService: @unchecked Sendable {
             return TranscriptionResult(text: "", segments: [])
         }
 
-        if case .nemotron(let directory) = resolveLiveEngine() {
-            try await nemotron.ensureLoaded(directory: URL(fileURLWithPath: directory, isDirectory: true))
-            return try await nemotron.transcribeChunk(samples: samples)
-        }
-
         return try await withCheckedThrowingContinuation { continuation in
             self.whisperQueue.async {
                 let ctx: OpaquePointer
@@ -267,10 +242,9 @@ final class TranscriptionService: @unchecked Sendable {
     /// Ensure the live-transcription model is loaded (pre-loading at recording
     /// start, to avoid model loading latency on the first chunk). Waits for any
     /// queued transcription, then loads.
-    func preloadLiveModel() async throws {
+    func preloadLiveModel() async throws -> NemotronEngine? {
         switch resolveLiveEngine() {
         case .whisper:
-            liveStateLock.withLock { liveNemotronActive = false }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 whisperQueue.async {
                     do {
@@ -281,9 +255,12 @@ final class TranscriptionService: @unchecked Sendable {
                     }
                 }
             }
+            return nil
         case .nemotron(let directory):
-            liveStateLock.withLock { liveNemotronActive = true }
-            try await nemotron.ensureLoaded(directory: URL(fileURLWithPath: directory, isDirectory: true))
+            // File/API requests reset their manager. Keep live state session-local.
+            let stream = NemotronEngine()
+            try await stream.ensureLoaded(directory: URL(fileURLWithPath: directory, isDirectory: true))
+            return stream
         }
     }
 

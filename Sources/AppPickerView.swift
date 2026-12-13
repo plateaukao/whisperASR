@@ -225,7 +225,7 @@ struct AppPickerView: View {
                 Spacer()
 
                 Button("Start Recording") {
-                    recorder.startRecording()
+                    recorder.startRecording(live: appState.enableLiveTranscription)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!recorder.canStartRecording)

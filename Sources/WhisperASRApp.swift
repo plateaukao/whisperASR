@@ -179,7 +179,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                 await MainActor.run {
                     audioRecorder.state = .ready
-                    audioRecorder.startRecording(app: matchedApp)
+                    audioRecorder.startRecording(app: matchedApp, live: self.appState?.enableLiveTranscription == true)
                     openWindow(id: "recording")
                     self.bringWindowToFront(title: "Recording")
                 }

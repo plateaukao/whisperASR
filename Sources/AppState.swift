@@ -59,7 +59,12 @@ class AppState {
     /// When speech runs continuously past this without a pause (12s at 16kHz), force a chunk cut at
     /// the live tail rather than waiting longer. Kept well under `maxChunkSamples` so the live tail
     /// is always transcribed and no audio is silently dropped.
-    private static let forceChunkSamples = 16000 * 12
+    static let forceChunkSamples = 16000 * 12
+
+    static func nextLiveBatch(after processed: Int) -> Int {
+        processed == 0 ? 8000 : 16000
+    }
+
     /// Minimum spacing between interim (mid-utterance) live-translation passes.
     /// Seal-anchored passes are not throttled. Streaming engines like Nemotron
     /// finish transcription passes in well under a second, so this is what sets
@@ -166,6 +171,11 @@ class AppState {
     /// being silently dropped with the recording.
     @MainActor
     func finishRecording(recorder: AudioRecorder) async {
+        guard recorder.state == .recording else { return }
+        recorder.state = .saving
+        let url = await recorder.stopRecording()
+        await liveTranscriptionTask?.value
+        recorder.disableLivePCM()
         let segments = liveSegments
         let fullText = segments.map { $0.text }.joined()
         let translations = liveTranslatedSegments
@@ -174,7 +184,6 @@ class AppState {
         let hadLiveResults = isLiveTranscribing && !segments.isEmpty
 
         stopLiveTranscription()
-        let url = await recorder.stopRecording()
 
         if let url {
             // Live results from a dedicated (usually smaller/faster) live model
@@ -464,10 +473,13 @@ class AppState {
 
             // Pre-load the model and wait for it — avoids model loading latency on first chunk.
             // Surface load failures so the user isn't stuck at a silent "Waiting for audio...".
+            let stream: NemotronEngine?
             do {
-                try await self.service.preloadLiveModel()
+                stream = try await self.service.preloadLiveModel()
             } catch {
                 await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    recorder.disableLivePCM()
                     self.liveError = "Couldn't load transcription model: \(error.localizedDescription)"
                     self.isLiveTranscribing = false
                 }
@@ -476,8 +488,7 @@ class AppState {
             guard !Task.isCancelled else { return }
 
             // Partial/final streaming model:
-            //  - Every pass re-transcribes the unsealed *tail* and shows it immediately, so the
-            //    in-progress sentence appears within ~1s (no waiting for a pause).
+            //  - Whisper revises the unsealed tail. Nemotron consumes new audio only.
             //  - Segments before the last silence pause are *sealed* (final) — they stop changing
             //    and are never re-transcribed, which keeps boundaries clean and translation steady.
             var sealedSegments: [TranscriptionSegment] = []
@@ -499,19 +510,21 @@ class AppState {
 
             // The loop awaits each transcribeChunk before iterating, so passes never overlap.
             while !Task.isCancelled {
+                let finishing = recorder.liveInputFinished
                 let totalSamples = recorder.accumulatedSampleCount
                 let tailCount = totalSamples - sealedSampleCount
 
-                // Need >=0.5s of unsealed audio and >=0.3s of new audio since the last pass —
-                // keeps the live tail fresh without re-transcribing identical audio in a tight loop.
-                guard tailCount >= 8000, totalSamples - lastTranscribedTotal >= 4800 else {
+                let fresh = totalSamples - lastTranscribedTotal
+                if finishing {
+                    if tailCount == 0 || (stream == nil && fresh == 0) { break }
+                } else if fresh < Self.nextLiveBatch(after: lastTranscribedTotal) {
                     try? await Task.sleep(for: .milliseconds(250))
                     continue
                 }
 
                 // If the whole unsealed tail is silence, seal forward and show only sealed text.
-                let rms = recorder.rmsEnergy(from: sealedSampleCount, count: tailCount)
-                guard rms > silenceThreshold else {
+                let activeStream = stream != nil && lastTranscribedTotal > sealedSampleCount
+                guard activeStream || recorder.rmsEnergy(from: sealedSampleCount, count: tailCount) > silenceThreshold else {
                     sealedSampleCount = totalSamples
                     sealedClean = true
                     lastTranscribedTotal = totalSamples
@@ -522,6 +535,7 @@ class AppState {
                         self.liveSegments = snapshot
                         self.throttledAutoSave()
                     }
+                    if finishing { break }
                     try? await Task.sleep(for: .milliseconds(consecutiveSilenceCount >= 2 ? 1000 : 500))
                     continue
                 }
@@ -535,7 +549,7 @@ class AppState {
 
                 // Defensive: bound the tail to whisper's 30s window. Only reachable if a pass
                 // stalled badly; surface it instead of silently mis-transcribing.
-                if totalSamples - tailStart > Self.maxChunkSamples {
+                if stream == nil && totalSamples - tailStart > Self.maxChunkSamples {
                     print("[AppState] live tail \(totalSamples - tailStart) samples exceeds maxChunkSamples — transcribing only the most recent (older audio skipped)")
                     await MainActor.run {
                         self.liveError = "Transcription is falling behind — some audio may be skipped."
@@ -543,8 +557,14 @@ class AppState {
                     tailStart = totalSamples - Self.maxChunkSamples
                 }
 
-                let chunk = recorder.getSamples(from: tailStart, upTo: totalSamples)
-                guard !chunk.isEmpty else {
+                // Streaming maintains its own context. Finalize only at a trailing
+                // pause or stop, never rewind the manager to an earlier cut.
+                let streamFinal = stream != nil && (finishing || (tailCount >= 4800 &&
+                    recorder.rmsEnergy(from: totalSamples - 4800, count: 4800) <= silenceThreshold))
+                let chunk = recorder.getSamples(from: stream == nil ? tailStart : lastTranscribedTotal,
+                                                upTo: totalSamples)
+                guard !chunk.isEmpty || streamFinal else {
+                    if finishing { break }
                     try? await Task.sleep(for: .milliseconds(250))
                     continue
                 }
@@ -557,8 +577,14 @@ class AppState {
                 let timeoutSeconds = max(60.0, chunkSeconds * 4.0)
                 do {
                     let result = try await Self.withTimeout(seconds: timeoutSeconds) {
-                        try await self.service.transcribeChunk(samples: chunk)
+                        if let stream {
+                            return try await stream.appendLive(samples: chunk, utteranceSamples: tailCount,
+                                                               final: streamFinal)
+                        }
+                        return try await self.service.transcribeChunk(samples: chunk)
                     }
+                    try Task.checkCancellation()
+                    if stream != nil { recorder.trimSamples(upTo: max(0, totalSamples - 4800)) }
 
                     // Offset timestamps to match position in the full stream.
                     let tailSegments = result.segments.map { seg in
@@ -589,13 +615,15 @@ class AppState {
 
                     // Advance the seal: to a trailing pause (clean), or forced once the tail has
                     // grown past the cap without one. Everything before it becomes final.
-                    let silenceCut = recorder.lastSilenceCut(
+                    let silenceCut = stream == nil ? recorder.lastSilenceCut(
                         searchFrom: sealedSampleCount, searchTo: totalSamples,
                         frameSamples: frameSamples, silenceThreshold: silenceThreshold,
-                        minSilenceFrames: minSilenceFrames)
+                        minSilenceFrames: minSilenceFrames) : nil
                     var newSeal = sealedSampleCount
                     var newSealClean = sealedClean
-                    if let cut = silenceCut, cut - sealedSampleCount >= 8000 {
+                    if stream != nil {
+                        if streamFinal { newSeal = totalSamples }
+                    } else if let cut = silenceCut, cut - sealedSampleCount >= 8000 {
                         newSeal = cut; newSealClean = true
                     } else if tailCount >= Self.forceChunkSamples {
                         newSeal = totalSamples; newSealClean = false
@@ -635,6 +663,14 @@ class AppState {
                             }
                         }
                     }
+                } catch where stream != nil {
+                    await MainActor.run {
+                        guard !Task.isCancelled else { return }
+                        recorder.disableLivePCM()
+                        self.liveError = "Live streaming stopped: \(error.localizedDescription)"
+                        self.isLiveTranscribing = false
+                    }
+                    break
                 } catch is TimeoutError {
                     print("[AppState] live transcription chunk timed out after \(timeoutSeconds)s")
                     await MainActor.run {
@@ -644,8 +680,10 @@ class AppState {
                     print("[AppState] live transcription chunk error: \(error)")
                 }
 
+                if finishing { break }
                 try? await Task.sleep(for: .milliseconds(250))
             }
+            await stream?.unload()
         }
     }
 

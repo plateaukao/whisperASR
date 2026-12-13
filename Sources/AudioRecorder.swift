@@ -89,6 +89,25 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         var buffer: [Float] = []
         var trimOffset: Int = 0
     }
+    @ObservationIgnored private var collectPCM = false // audioQueue only
+    private let captureFinished = OSAllocatedUnfairLock(initialState: false)
+    var liveInputFinished: Bool { captureFinished.withLock { $0 } }
+
+    // Called before starting the writer, while no render timer is running.
+    func prepareLivePCM(enabled: Bool) {
+        clearPCMBuffer()
+        audioQueue.sync {
+            self.captureFinished.withLock { $0 = false }
+            self.collectPCM = enabled
+            if enabled { self.pcmResampler?.reset() }
+        }
+    }
+
+    func disableLivePCM() {
+        audioQueue.sync { self.collectPCM = false }
+        clearPCMBuffer()
+    }
+
     private var pcmState = OSAllocatedUnfairLock(initialState: PCMState())
 
     // 48kHz → 16kHz resampler for live transcription (AVAudioConverter applies
@@ -294,9 +313,9 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         state == .ready && (recordingSource == .system || !selectedApps.isEmpty)
     }
 
-    func startRecording() {
+    func startRecording(live: Bool) {
         guard canStartRecording else { return }
-        startRecording(apps: recordingSource == .system ? [] : selectedApps)
+        startRecording(apps: recordingSource == .system ? [] : selectedApps, live: live)
     }
 
     private func makeStream(display: SCDisplay, apps: [SCRunningApplication]) throws -> SCStream {
@@ -327,8 +346,8 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         CMClockGetTime(CMClockGetHostTimeClock()).seconds
     }
 
-    func startRecording(app: SCRunningApplication?) {
-        startRecording(apps: app.map { [$0] } ?? [])
+    func startRecording(app: SCRunningApplication?, live: Bool) {
+        startRecording(apps: app.map { [$0] } ?? [], live: live)
     }
 
     private static func sourceDisplayName(for apps: [SCRunningApplication]) -> String {
@@ -340,7 +359,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func startRecording(apps: [SCRunningApplication]) {
+    func startRecording(apps: [SCRunningApplication], live: Bool) {
         guard state == .ready else { return }
         state = .starting
         error = nil
@@ -382,12 +401,11 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                     throw writer.error ?? Self.captureError("Could not create the recording file")
                 }
                 writer.startSession(atSourceTime: .zero)
-                clearPCMBuffer()
+                prepareLivePCM(enabled: live)
                 _hasReceivedSamples.withLock { $0 = false }
                 audioQueue.sync {
                     self.assetWriter = writer
                     self.assetWriterInput = input
-                    self.pcmResampler?.reset()
                     self.mixer = RecordingAudioMixer()
                     self.captureSessionID = sessionID
                     self.timelineOrigin = Self.hostTime
@@ -457,6 +475,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         // microphone callbacks already enqueued by the tap.
         let writer: AVAssetWriter? = audioQueue.sync {
             self.renderAudio(until: endTime, flush: true)
+            self.captureFinished.withLock { $0 = true }
             self.endAudioTimeline()
             self.assetWriterInput?.markAsFinished()
             return self.assetWriter
@@ -469,7 +488,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             self.assetWriter = nil
             self.assetWriterInput = nil
         }
-        clearPCMBuffer()
+        // The live worker drains the final block before releasing PCM.
         recordingApps = []
         outputURL = nil
         return url
@@ -799,7 +818,8 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Extracts Float32 samples from a CMSampleBuffer (48kHz) and resamples to 16kHz
     /// via AVAudioConverter (applies anti-alias filter) for whisper.cpp.
-    private func accumulatePCMSamples(from sampleBuffer: CMSampleBuffer) {
+    func accumulatePCMSamples(from sampleBuffer: CMSampleBuffer) {
+        guard collectPCM else { return }
         guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
         var totalLength = 0
         var dataPointer: UnsafeMutablePointer<CChar>?
