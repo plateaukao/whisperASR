@@ -212,7 +212,7 @@ struct AppPickerView: View {
                 .controlSize(.small)
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
-                .help("A smaller, faster model keeps up with live audio; the final transcription of the recording still uses the main model")
+                .help("Choose a faster model for live audio. Configure reprocessing in Settings → Live Recording.")
             }
 
             HStack {

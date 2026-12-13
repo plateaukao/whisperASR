@@ -3,6 +3,19 @@ import AVFoundation
 @testable import WhisperASR
 
 final class RecordingAudioMixerTests: XCTestCase {
+    func testBatchedRenderingClearsScratchAndPreservesPartialTail() {
+        var mixer = RecordingAudioMixer()
+        mixer.append(Array(repeating: 0.125, count: 2000), at: 0, source: .system)
+        mixer.append(Array(repeating: 0.25, count: 960), at: 0, source: .microphone)
+        mixer.append([.nan, 0.5], at: 1920.0 / 48000, source: .microphone)
+        XCTAssertEqual(mixer.render(frameCount: 960), Array(repeating: 0.375, count: 960))
+        XCTAssertEqual(mixer.render(frameCount: 960), Array(repeating: 0.125, count: 960))
+        let tail = mixer.render(frameCount: 80)
+        XCTAssertEqual(tail[0], 0.125)
+        XCTAssertEqual(tail[1], 0.625)
+        XCTAssertEqual(mixer.nextFrame, 2000)
+    }
+
     func testMicrophoneOnlyTimelineSavesContinuousM4AIncludingPartialTail() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("recording-test-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -65,11 +65,7 @@ class AppState {
         processed == 0 ? 8000 : 16000
     }
 
-    /// Minimum spacing between interim (mid-utterance) live-translation passes.
-    /// Seal-anchored passes are not throttled. Streaming engines like Nemotron
-    /// finish transcription passes in well under a second, so this is what sets
-    /// the effective translation cadence; whisper's slower passes self-limit.
-    private static let interimTranslationInterval: TimeInterval = 2.0
+    private let recovery = LiveRecoveryStore(url: AppState.liveRecoveryURL)
 
     init() {
         items = TranscriptionStore.loadAll()
@@ -178,21 +174,36 @@ class AppState {
         recorder.disableLivePCM()
         let segments = liveSegments
         let fullText = segments.map { $0.text }.joined()
-        let translations = liveTranslatedSegments
+        let hadLiveResults = isLiveTranscribing && !segments.isEmpty
+        let liveModelDiffers = !ModelManager.shared.liveFileName.isEmpty
+            && ModelManager.shared.liveFileName != ModelManager.shared.selectedFileName
+        let refine = UserDefaults.standard.object(forKey: LiveRecordingPolicy.refineKey) as? Bool ?? true
+        let keepLive = LiveRecordingPolicy.useLiveResult(hasResults: hadLiveResults,
+            differentModel: liveModelDiffers, refine: refine)
+
+        // A short utterance may end before the next interim translation. Give the
+        // final update a bounded chance to finish when keeping this transcript.
+        if (keepLive || (url == nil && hadLiveResults)), enableLiveTranslation,
+           !liveTranslationPaused, !translationAuthPaused, translationFailureCount == 0,
+           !(UserDefaults.standard.string(forKey: "targetLanguage") ?? "").isEmpty {
+            enqueueLiveTranslation(segments, countsSeals: false)
+            if let worker = liveTranslationTask {
+                let deadline = Task {
+                    try await Task.sleep(for: .seconds(2))
+                    worker.cancel()
+                }
+                await worker.value
+                deadline.cancel()
+            }
+        }
+        let translations = LiveRecordingPolicy.alignedTranslations(
+            segments, sources: liveTranslatedSourceTexts, translations: liveTranslatedSegments)
         let lang: String? = !translations.isEmpty
             ? UserDefaults.standard.string(forKey: "targetLanguage") : nil
-        let hadLiveResults = isLiveTranscribing && !segments.isEmpty
-
         stopLiveTranscription()
 
         if let url {
-            // Live results from a dedicated (usually smaller/faster) live model
-            // are a draft: send the saved recording through the normal pipeline
-            // so the main model produces the final transcript. Only when live
-            // ran on the same model are its results kept as final.
-            let liveModelDiffers = !ModelManager.shared.liveFileName.isEmpty
-                && ModelManager.shared.liveFileName != ModelManager.shared.selectedFileName
-            if hadLiveResults && !liveModelDiffers {
+            if keepLive {
                 addFileWithLiveResults(url: url, segments: segments, fullText: fullText,
                                        translatedSegments: translations, translationLanguage: lang)
             } else {
@@ -466,6 +477,7 @@ class AppState {
         translationFailureCount = 0
         translationAuthPaused = false
         liveTranslationPaused = false
+        lastAutoSaveTime = .distantPast
         isLiveTranscribing = true
 
         liveTranscriptionTask = Task { [weak self] in
@@ -498,9 +510,8 @@ class AppState {
             var sealedClean = true
             var consecutiveSilenceCount = 0
             var lastTranscribedTotal = 0
-            // Interim-translation debounce (see interimTranslationInterval).
+            let gateNoise = UserDefaults.standard.bool(forKey: LiveRecordingPolicy.noiseKey)
             var lastInterimTranslation = Date.distantPast
-            var lastTranslatedSnapshotText = ""
 
             // Silence-scan tuning (16kHz): 100ms frames; a run of >=3 (~300ms) counts as a pause.
             let frameSamples = 1600
@@ -524,7 +535,9 @@ class AppState {
 
                 // If the whole unsealed tail is silence, seal forward and show only sealed text.
                 let activeStream = stream != nil && lastTranscribedTotal > sealedSampleCount
-                guard activeStream || recorder.rmsEnergy(from: sealedSampleCount, count: tailCount) > silenceThreshold else {
+                let quietNoise = gateNoise && !finishing && recorder.isSteadyNoise(from: lastTranscribedTotal, to: totalSamples)
+                let idleNoise = quietNoise && lastTranscribedTotal == sealedSampleCount
+                guard activeStream || (!idleNoise && recorder.rmsEnergy(from: sealedSampleCount, count: tailCount) > silenceThreshold) else {
                     sealedSampleCount = totalSamples
                     sealedClean = true
                     lastTranscribedTotal = totalSamples
@@ -559,7 +572,7 @@ class AppState {
 
                 // Streaming maintains its own context. Finalize only at a trailing
                 // pause or stop, never rewind the manager to an earlier cut.
-                let streamFinal = stream != nil && (finishing || (tailCount >= 4800 &&
+                let streamFinal = stream != nil && (finishing || quietNoise || (tailCount >= 4800 &&
                     recorder.rmsEnergy(from: totalSamples - 4800, count: 4800) <= silenceThreshold))
                 let chunk = recorder.getSamples(from: stream == nil ? tailStart : lastTranscribedTotal,
                                                 upTo: totalSamples)
@@ -599,8 +612,10 @@ class AppState {
 
                     // Combine sealed (final) + freshly transcribed tail (interim) for display.
                     let tailStartTime = Double(tailStart) / 16000.0
-                    let kept = sealedSegments.filter { $0.start < tailStartTime }
-                    var combined = kept
+                    var combined = sealedSegments
+                    if useOverlap {
+                        while let last = combined.last, last.start >= tailStartTime { combined.removeLast() }
+                    }
                     for seg in tailSegments {
                         var text = seg.text
                         if useOverlap, let lastText = combined.last?.text {
@@ -623,19 +638,21 @@ class AppState {
                     var newSealClean = sealedClean
                     if stream != nil {
                         if streamFinal { newSeal = totalSamples }
+                    } else if quietNoise {
+                        newSeal = totalSamples; newSealClean = true
                     } else if let cut = silenceCut, cut - sealedSampleCount >= 8000 {
                         newSeal = cut; newSealClean = true
                     } else if tailCount >= Self.forceChunkSamples {
                         newSeal = totalSamples; newSealClean = false
                     }
 
-                    var sealAdvanced = false
-                    if newSeal > sealedSampleCount {
+                    let sealAdvanced = newSeal > sealedSampleCount
+                    if sealAdvanced {
                         let sealTime = Double(newSeal) / 16000.0
-                        sealedSegments = combined.filter { $0.start < sealTime }
+                        sealedSegments = combined
+                        while let last = sealedSegments.last, last.start >= sealTime { sealedSegments.removeLast() }
                         sealedSampleCount = newSeal
                         sealedClean = newSealClean
-                        sealAdvanced = true
                         // Nothing behind a clean (silence) seal is needed again; keep 1s behind a
                         // forced seal for the next pass's overlap.
                         recorder.trimSamples(upTo: max(0, newSeal - (newSealClean ? 0 : contextSamples)))
@@ -650,14 +667,13 @@ class AppState {
                     // in-progress tail on a debounce so translations keep up with fast streaming
                     // engines — the worker is single-flight/latest-wins and the dirty-scan skips
                     // unchanged text, so this stays cheap and flicker is bounded to the tail.
-                    if self.enableLiveTranslation && !snapshot.isEmpty {
+                    if !finishing && self.enableLiveTranslation && !snapshot.isEmpty {
                         let targetLang = UserDefaults.standard.string(forKey: "targetLanguage") ?? ""
-                        let snapshotText = snapshot.map(\.text).joined(separator: "\n")
-                        let interimDue = Date().timeIntervalSince(lastInterimTranslation) >= Self.interimTranslationInterval
-                            && snapshotText != lastTranslatedSnapshotText
-                        if !targetLang.isEmpty && (sealAdvanced || interimDue) {
+                        let fast = UserDefaults.standard.bool(forKey: LiveRecordingPolicy.fastTranslationKey)
+                        let due = LiveRecordingPolicy.translationDue(sealed: sealAdvanced,
+                            elapsed: Date().timeIntervalSince(lastInterimTranslation), fast: fast)
+                        if !targetLang.isEmpty && due {
                             lastInterimTranslation = Date()
-                            lastTranslatedSnapshotText = snapshotText
                             await MainActor.run {
                                 self.enqueueLiveTranslation(snapshot, countsSeals: sealAdvanced)
                             }
@@ -750,52 +766,17 @@ class AppState {
             .appendingPathComponent("live_recovery.json")
     }
 
-    private struct LiveRecoveryData: Codable {
-        let segments: [TranscriptionSegment]
-        let fullText: String
-        let translatedSegments: [String]
-        let translationLanguage: String?
-        let savedAt: Date
-    }
-
-    /// Only auto-save at most every 15 seconds to avoid JSON serialization overhead.
     @MainActor
     private func throttledAutoSave() {
         let now = Date()
         guard now.timeIntervalSince(lastAutoSaveTime) >= 15 else { return }
         lastAutoSaveTime = now
-        autoSaveLiveTranscription()
+        let language = liveTranslatedSegments.isEmpty ? nil : UserDefaults.standard.string(forKey: "targetLanguage")
+        recovery.save(.init(segments: liveSegments, translatedSegments: liveTranslatedSegments,
+                            translationLanguage: language))
     }
 
-    /// Persist current live transcription to a recovery file so data survives a hang or crash.
-    @MainActor
-    private func autoSaveLiveTranscription() {
-        let segments = liveSegments
-        let text = segments.map { $0.text }.joined()
-        let translations = liveTranslatedSegments
-        let lang: String? = !translations.isEmpty
-            ? UserDefaults.standard.string(forKey: "targetLanguage") : nil
-
-        // Write on a background queue to avoid blocking the main thread
-        Task.detached(priority: .utility) {
-            let data = LiveRecoveryData(
-                segments: segments, fullText: text,
-                translatedSegments: translations, translationLanguage: lang,
-                savedAt: Date()
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            guard let json = try? encoder.encode(data) else { return }
-            let url = AppState.liveRecoveryURL
-            try? FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? json.write(to: url, options: .atomic)
-        }
-    }
-
-    private func removeLiveRecoveryFile() {
-        try? FileManager.default.removeItem(at: Self.liveRecoveryURL)
-    }
+    private func removeLiveRecoveryFile() { recovery.remove() }
 
     /// Check if there is a recoverable live transcription from a previous crash/hang.
     var hasLiveRecoveryData: Bool {
@@ -804,10 +785,7 @@ class AppState {
 
     /// Import recovered live transcription as a completed transcription item.
     func importRecoveredTranscription() {
-        let url = Self.liveRecoveryURL
-        guard let data = try? Data(contentsOf: url),
-              let recovery = try? JSONDecoder().decode(LiveRecoveryData.self, from: data)
-        else { return }
+        guard let recovery = recovery.load() else { return }
         let item = TranscriptionItem(
             fileURL: URL(fileURLWithPath: "/recovered-\(ISO8601DateFormatter().string(from: recovery.savedAt))"))
         item.segments = recovery.segments
@@ -869,7 +847,7 @@ class AppState {
     private func drainTranslationQueue() async {
         while !Task.isCancelled {
             let next: (segments: [TranscriptionSegment], countsSeals: Bool)? = await MainActor.run { [weak self] in
-                guard let self else { return nil }
+                guard let self, !Task.isCancelled else { return nil }
                 if let snapshot = self.pendingTranslationSnapshot {
                     self.pendingTranslationSnapshot = nil
                     return snapshot
@@ -883,7 +861,7 @@ class AppState {
             guard !targetLang.isEmpty else { continue }
             await translateLiveSegments(segments, targetLang: targetLang, countsSeals: countsSeals)
         }
-        await MainActor.run { self.isTranslationWorkerRunning = false }
+        // Cancellation is owned by stopLiveTranscription, which clears the slot.
     }
 
     private func translateLiveSegments(_ segments: [TranscriptionSegment], targetLang: String, countsSeals: Bool) async {
@@ -892,37 +870,18 @@ class AppState {
         // Exponential backoff on repeated failures (500ms, 1s, 2s, ..., capped at 30s).
         let failureCount = await MainActor.run { self.translationFailureCount }
         if failureCount > 0 {
-            let delayMs = min(30_000, 500 * Int(pow(2.0, Double(failureCount - 1))))
+            let delayMs = min(30_000, 500 << min(6, failureCount - 1))
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled else { return }
         }
 
-        let texts = segments.map { $0.text.trimmingCharacters(in: .whitespaces) }
         let (existing, existingSourceTexts, sealCounts) = await MainActor.run {
             (self.liveTranslatedSegments, self.liveTranslatedSourceTexts, self.liveTranslatedSealCount)
         }
 
-        // Find the first index where the segment text changed or has no translation.
-        // Segments in the overlap zone may be re-transcribed with different text,
-        // so we need to re-translate from the first divergent segment onward.
-        var firstDirtyIndex = min(existing.count, texts.count)
-        for i in 0..<min(existing.count, existingSourceTexts.count, texts.count) {
-            if texts[i] != existingSourceTexts[i] || existing[i].isEmpty {
-                firstDirtyIndex = i
-                break
-            }
-        }
-
-        // Sealed segments are never retranslated — bounds the cascade when whisper's
-        // overlap zone shifts an early segment's text yet again after it has stabilized.
-        let firstUnsealedIndex: Int = {
-            for i in 0..<sealCounts.count {
-                if sealCounts[i] < Self.sealThreshold { return i }
-            }
-            return sealCounts.count
-        }()
-        let dirtyIndex = max(firstDirtyIndex, firstUnsealedIndex)
-
+        let (texts, dirtyIndex) = LiveRecordingPolicy.translationSuffix(
+            segments, existing: existing, existingSourceTexts: existingSourceTexts,
+            sealCounts: sealCounts, threshold: Self.sealThreshold)
         let textsToTranslate = Array(texts.dropFirst(dirtyIndex))
         guard !textsToTranslate.isEmpty else {
             // Nothing to translate, but still need to update seal counts for stable suffix.
@@ -947,7 +906,7 @@ class AppState {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 self.liveTranslatedSegments = Array(existing.prefix(dirtyIndex)) + newTranslations
-                self.liveTranslatedSourceTexts = Array(texts.prefix(dirtyIndex)) + textsToTranslate
+                self.liveTranslatedSourceTexts = texts
                 if countsSeals {
                     self.updateSealCounts(newSourceTexts: texts)
                 }
@@ -955,6 +914,7 @@ class AppState {
                 self.liveTranslationError = nil
             }
         } catch let err as TranslationError {
+            guard !Task.isCancelled else { return }
             print("[Translation] OpenAI error: \(err)")
             await MainActor.run {
                 switch err {
@@ -976,6 +936,7 @@ class AppState {
                 }
             }
         } catch {
+            guard !Task.isCancelled else { return }
             print("[Translation] error: \(error)")
             await MainActor.run {
                 self.translationFailureCount += 1

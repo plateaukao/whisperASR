@@ -1,5 +1,6 @@
 import Foundation
 import CWhisper
+import os
 
 final class TranscriptionService: @unchecked Sendable {
     private let modelPathOverride: String?
@@ -49,15 +50,18 @@ final class TranscriptionService: @unchecked Sendable {
         if let liveCtx { whisper_free(liveCtx) }
     }
 
+    private let shuttingDown = OSAllocatedUnfairLock(initialState: false)
+
+    // AppKit can begin tearing down Metal as soon as applicationWillTerminate
+    // returns. Abort in-flight inference and drain both contexts before then.
     func shutdown() {
+        shuttingDown.withLock { $0 = true }
         unloadLiveModel()
         unloadWhisper()
+        whisperQueue.sync {}
         Task { await self.nemotron.unload() }
     }
 
-    /// Serialize with any in-flight whisper_full; if the process exits before
-    /// this runs the OS reclaims the context anyway. Frees only the main
-    /// context — a live session's dedicated context stays loaded.
     private func unloadWhisper() {
         whisperQueue.async {
             if let ctx = self.ctx {
@@ -288,6 +292,13 @@ final class TranscriptionService: @unchecked Sendable {
                                 language: String? = nil,
                                 translate: Bool = false) -> (whisper_full_params, UnsafeMutablePointer<CChar>?) {
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
+        // The queue closure retains the service throughout whisper_full.
+        params.abort_callback_user_data = Unmanaged.passUnretained(self).toOpaque()
+        params.abort_callback = { pointer in
+            guard let pointer else { return false }
+            let service = Unmanaged<TranscriptionService>.fromOpaque(pointer).takeUnretainedValue()
+            return service.shuttingDown.withLock { $0 }
+        }
         params.print_progress = false
         params.print_realtime = false
         params.print_timestamps = false
@@ -352,6 +363,7 @@ final class TranscriptionService: @unchecked Sendable {
     @discardableResult
     private func ensureModelLoaded() throws -> OpaquePointer {
         dispatchPrecondition(condition: .onQueue(whisperQueue))
+        if shuttingDown.withLock({ $0 }) { throw CancellationError() }
         let path = resolveModelPath()
         guard FileManager.default.fileExists(atPath: path) else {
             throw TranscriptionError.modelNotFound(
@@ -377,6 +389,7 @@ final class TranscriptionService: @unchecked Sendable {
     /// instead of loading the same weights twice. MUST run on `whisperQueue`.
     private func ensureLiveModelLoaded() throws -> OpaquePointer {
         dispatchPrecondition(condition: .onQueue(whisperQueue))
+        if shuttingDown.withLock({ $0 }) { throw CancellationError() }
         let livePath = resolveLiveModelPath()
         if livePath == resolveModelPath() {
             // Drop a stale dedicated context (live selection changed mid-session).

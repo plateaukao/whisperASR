@@ -167,6 +167,15 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    func isSteadyNoise(from start: Int, to end: Int) -> Bool {
+        pcmState.withLock { state in
+            let lower = start - state.trimOffset
+            let upper = end - state.trimOffset
+            guard lower >= 0, upper > lower, upper <= state.buffer.count else { return false }
+            return LiveRecordingPolicy.isSteadyNoise(state.buffer[lower..<upper])
+        }
+    }
+
     /// Compute the RMS energy of a range of samples without copying the buffer.
     /// Used by the transcription loop to skip whisper inference on silence.
     func rmsEnergy(from startIndex: Int, count: Int) -> Float {
@@ -418,7 +427,8 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 try await newStream.startCapture()
                 audioQueue.sync {
                     let timer = DispatchSource.makeTimerSource(queue: self.audioQueue)
-                    timer.schedule(deadline: .now(), repeating: .milliseconds(20))
+                    // Drain two 20 ms blocks per wake, retaining the same timestamp grid.
+                    timer.schedule(deadline: .now(), repeating: .milliseconds(40), leeway: .milliseconds(3))
                     timer.setEventHandler { [weak self] in
                         self?.renderAudio(until: Self.hostTime - Self.mixingDelay)
                     }
@@ -595,9 +605,8 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func renderAudio(until hostTime: TimeInterval, flush: Bool = false) {
-        guard let mixer, let input = assetWriterInput, !writeFailureReported else { return }
+        guard var position = mixer?.nextFrame, let input = assetWriterInput, !writeFailureReported else { return }
         let endFrame = max(0, Int((hostTime - timelineOrigin) * 48000))
-        var position = mixer.nextFrame
         while position < endFrame {
             let count = min(RecordingAudioMixer.blockSize, endFrame - position)
             if !flush && count < RecordingAudioMixer.blockSize { break }

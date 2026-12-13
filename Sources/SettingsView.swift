@@ -6,6 +6,9 @@ struct SettingsView: View {
     @AppStorage("transcriptFontSize") private var transcriptFontSize = TranscriptFontSize.normal.rawValue
     @AppStorage(TranscriptionStore.exportFolderPathKey) private var exportFolderPath = ""
     @AppStorage("modelPath") private var modelPath = ""
+    @AppStorage(LiveRecordingPolicy.noiseKey) private var ignoreNoise = false
+    @AppStorage(LiveRecordingPolicy.refineKey) private var refineLive = true
+    @AppStorage(LiveRecordingPolicy.fastTranslationKey) private var fastTranslation = false
     @AppStorage("targetLanguage") private var targetLanguage = ""
     @AppStorage("translationEndpoint") private var translationEndpoint = ""
     @AppStorage("translationAPIKey") private var translationAPIKey = ""
@@ -127,7 +130,19 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Live Recording") {
+                Toggle("Ignore quiet, steady background noise", isOn: $ignoreNoise)
+                Text("Applies to the next recording. May miss very quiet speech. The audio file is unchanged.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Reprocess with the main model when the live model differs", isOn: $refineLive)
+                Text("Turn off to keep the live transcript and skip the second pass and automatic speaker detection. Recordings without live results still run through the main model.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Translation") {
+                Toggle("Faster live translation", isOn: $fastTranslation)
+                Text("Update interim translations every 2 seconds instead of 5. Finalized speech is translated immediately.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Picker("Target Language", selection: $targetLanguage) {
                     Text("Off").tag("")
                     ForEach(TargetLanguage.available) { lang in

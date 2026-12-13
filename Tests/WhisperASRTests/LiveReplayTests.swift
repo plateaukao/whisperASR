@@ -66,5 +66,17 @@ final class LiveReplayTests: XCTestCase {
             }
         }
         await nemotron.unload()
+
+        // Quit with a loaded model and an outstanding decode. A late queued
+        // request must fail without recreating the Metal context.
+        let running = Task { try await whisper.transcribeChunk(samples: pcm) }
+        try await Task.sleep(for: .milliseconds(30))
+        whisper.shutdown()
+        _ = await running.result
+        do {
+            _ = try await whisper.transcribeChunk(samples: pcm)
+            XCTFail("Unexpected model reload after shutdown")
+        } catch is CancellationError {}
+        whisper.shutdown()
     }
 }

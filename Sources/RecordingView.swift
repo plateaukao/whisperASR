@@ -174,9 +174,10 @@ struct RecordingView: View {
             if !appState.liveSegments.isEmpty {
                 ScrollViewReader { proxy in
                     List {
-                        ForEach(Array(appState.liveSegments.enumerated()), id: \.offset) { index, segment in
+                        let segments = appState.liveSegments
+                        ForEach(segments.indices, id: \.self) { index in
                             LiveSegmentRow(
-                                segment: segment,
+                                segment: segments[index],
                                 translation: index < appState.liveTranslatedSegments.count
                                     ? appState.liveTranslatedSegments[index] : "",
                                 fontSize: fontSize,
