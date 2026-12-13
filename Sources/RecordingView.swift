@@ -159,7 +159,7 @@ struct RecordingView: View {
             if let message = appState.liveTranslationError {
                 errorBanner(message: message, tint: .orange)
             }
-            if appState.isLiveTranscribing && appState.liveSegments.isEmpty {
+            if appState.isLiveTranscribing && appState.transcript.count == 0 {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
@@ -171,21 +171,18 @@ struct RecordingView: View {
                 .frame(maxHeight: .infinity)
             }
 
-            if !appState.liveSegments.isEmpty {
+            if appState.transcript.count > 0 {
                 ScrollViewReader { proxy in
                     List {
-                        let segments = appState.liveSegments
-                        ForEach(segments.indices, id: \.self) { index in
-                            LiveSegmentRow(
-                                segment: segments[index],
-                                translation: index < appState.liveTranslatedSegments.count
-                                    ? appState.liveTranslatedSegments[index] : "",
-                                fontSize: fontSize,
-                                translationOnly: translationOnly
-                            )
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
-                            .listRowBackground(Color.clear)
+                        let transcript = appState.transcript
+                        ForEach(0..<transcript.count, id: \.self) { index in
+                            if let row = transcript.row(index) {
+                                LiveSegmentRow(segment: row.segment, translation: row.translation,
+                                               fontSize: fontSize, translationOnly: translationOnly)
+                                    .listRowSeparator(.hidden)
+                                    .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
+                                    .listRowBackground(Color.clear)
+                            }
                         }
 
                         // Tail padding: keeps the last transcript line clear of the
@@ -206,10 +203,10 @@ struct RecordingView: View {
                             .frame(width: 0, height: 0)
                             .allowsHitTesting(false)
                     )
-                    .onChange(of: appState.liveSegments.count) { _, _ in
+                    .onChange(of: appState.transcript.count) { _, _ in
                         deferredScrollToBottom(proxy: proxy)
                     }
-                    .onChange(of: appState.liveTranslatedSegments) { _, _ in
+                    .onChange(of: appState.transcript.translationRevision) { _, _ in
                         deferredScrollToBottom(proxy: proxy)
                     }
                     .overlay { WindowDragOverlay() }
@@ -253,7 +250,7 @@ struct RecordingView: View {
     /// (which updates the flag synchronously via the observer) takes effect
     /// before we decide whether to snap back to the bottom.
     private func deferredScrollToBottom(proxy: ScrollViewProxy) {
-        guard !appState.liveSegments.isEmpty else { return }
+        guard appState.transcript.count > 0 else { return }
         DispatchQueue.main.async {
             guard shouldAutoScroll else { return }
             proxy.scrollTo("bottomAnchor", anchor: .bottom)

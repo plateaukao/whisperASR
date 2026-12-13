@@ -7,7 +7,7 @@ class AppState {
     var selectedItemID: UUID?
 
     // Live transcription state
-    var liveSegments: [TranscriptionSegment] = []
+    private(set) var transcript = LiveTranscript()
     var isLiveTranscribing = false
     var enableLiveTranscription = true
 
@@ -24,7 +24,6 @@ class AppState {
     private var lastToastText: String?
 
     // Live translation state (per-segment)
-    var liveTranslatedSegments: [String] = []
     var enableLiveTranslation = false
     /// User-controlled pause for live translation (e.g. the speaker switched to
     /// the listener's native language). Distinct from `translationAuthPaused`,
@@ -32,21 +31,12 @@ class AppState {
     /// resume, segments spoken during the pause are skipped so only new speech
     /// is translated.
     var liveTranslationPaused = false
-    private var liveTranslatedSourceTexts: [String] = []  // tracks what text each translation was for
-    /// Parallel to liveTranslatedSegments: number of consecutive chunks a segment's
-    /// source text has been stable. Sealed (>= sealThreshold) segments are never retranslated.
-    private var liveTranslatedSealCount: [Int] = []
-    private static let sealThreshold = 3
-
     private let service = TranscriptionService()
     private var isTranscribing = false
     private var liveTranscriptionTask: Task<Void, Never>?
     private var liveTranslationTask: Task<Void, Never>?
-    /// Single-slot queue: each snapshot supersedes the previous one (they are cumulative),
-    /// so keeping a queue of old snapshots was pure wasted work. `countsSeals` is
-    /// true for seal-anchored snapshots — only those advance the translation seal
-    /// counts, so the faster interim passes can't prematurely lock a segment.
-    private var pendingTranslationSnapshot: (segments: [TranscriptionSegment], countsSeals: Bool)?
+    // Store only a high-water mark. Read the latest eligible rows when the worker is ready.
+    private var pendingTranslationLimit: Int?
     private var isTranslationWorkerRunning = false
     private var translationFailureCount = 0
     /// Set when translation is paused due to an auth error; cleared on next start.
@@ -172,7 +162,7 @@ class AppState {
         let url = await recorder.stopRecording()
         await liveTranscriptionTask?.value
         recorder.disableLivePCM()
-        let segments = liveSegments
+        let segments = transcript.segments
         let fullText = segments.map { $0.text }.joined()
         let hadLiveResults = isLiveTranscribing && !segments.isEmpty
         let liveModelDiffers = !ModelManager.shared.liveFileName.isEmpty
@@ -186,7 +176,7 @@ class AppState {
         if (keepLive || (url == nil && hadLiveResults)), enableLiveTranslation,
            !liveTranslationPaused, !translationAuthPaused, translationFailureCount == 0,
            !(UserDefaults.standard.string(forKey: "targetLanguage") ?? "").isEmpty {
-            enqueueLiveTranslation(segments, countsSeals: false)
+            enqueueLiveTranslation(through: transcript.count)
             if let worker = liveTranslationTask {
                 let deadline = Task {
                     try await Task.sleep(for: .seconds(2))
@@ -196,8 +186,7 @@ class AppState {
                 deadline.cancel()
             }
         }
-        let translations = LiveRecordingPolicy.alignedTranslations(
-            segments, sources: liveTranslatedSourceTexts, translations: liveTranslatedSegments)
+        let translations = transcript.translations
         let lang: String? = !translations.isEmpty
             ? UserDefaults.standard.string(forKey: "targetLanguage") : nil
         stopLiveTranscription()
@@ -470,10 +459,9 @@ class AppState {
 
     /// Start periodic live transcription from the AudioRecorder's accumulated PCM buffer.
     func startLiveTranscription(recorder: AudioRecorder) {
-        liveSegments = []
+        transcript = LiveTranscript()
         liveError = nil
         liveTranslationError = nil
-        liveTranslatedSealCount = []
         translationFailureCount = 0
         translationAuthPaused = false
         liveTranslationPaused = false
@@ -503,7 +491,6 @@ class AppState {
             //  - Whisper revises the unsealed tail. Nemotron consumes new audio only.
             //  - Segments before the last silence pause are *sealed* (final) — they stop changing
             //    and are never re-transcribed, which keeps boundaries clean and translation steady.
-            var sealedSegments: [TranscriptionSegment] = []
             var sealedSampleCount = 0
             // Whether the seal boundary fell inside a pause (clean). A clean boundary needs no
             // left-context overlap; a forced mid-speech seal does, to avoid clipping the cut word.
@@ -527,7 +514,7 @@ class AppState {
 
                 let fresh = totalSamples - lastTranscribedTotal
                 if finishing {
-                    if tailCount == 0 || (stream == nil && fresh == 0) { break }
+                    if tailCount == 0 { break }
                 } else if fresh < Self.nextLiveBatch(after: lastTranscribedTotal) {
                     try? await Task.sleep(for: .milliseconds(250))
                     continue
@@ -538,15 +525,19 @@ class AppState {
                 let quietNoise = gateNoise && !finishing && recorder.isSteadyNoise(from: lastTranscribedTotal, to: totalSamples)
                 let idleNoise = quietNoise && lastTranscribedTotal == sealedSampleCount
                 guard activeStream || (!idleNoise && recorder.rmsEnergy(from: sealedSampleCount, count: tailCount) > silenceThreshold) else {
+                    let afterForcedCut = !sealedClean
                     sealedSampleCount = totalSamples
                     sealedClean = true
                     lastTranscribedTotal = totalSamples
                     recorder.trimSamples(upTo: max(0, sealedSampleCount - contextSamples))
                     consecutiveSilenceCount += 1
-                    let snapshot = sealedSegments
                     await MainActor.run {
-                        self.liveSegments = snapshot
+                        guard !Task.isCancelled else { return }
+                        self.transcript.update([], seal: true)
                         self.throttledAutoSave()
+                        if afterForcedCut && !finishing && self.enableLiveTranslation {
+                            self.enqueueLiveTranslation(through: self.transcript.sealedCount)
+                        }
                     }
                     if finishing { break }
                     try? await Task.sleep(for: .milliseconds(consecutiveSilenceCount >= 2 ? 1000 : 500))
@@ -574,14 +565,40 @@ class AppState {
                 // pause or stop, never rewind the manager to an earlier cut.
                 let streamFinal = stream != nil && (finishing || quietNoise || (tailCount >= 4800 &&
                     recorder.rmsEnergy(from: totalSamples - 4800, count: 4800) <= silenceThreshold))
+                // Advance the seal: to a trailing pause (clean), or forced once the tail has
+                // grown past the cap without one. Everything before it becomes final.
+                let silenceCut = stream == nil ? recorder.lastSilenceCut(
+                    searchFrom: max(sealedSampleCount, tailStart), searchTo: totalSamples,
+                    frameSamples: frameSamples, silenceThreshold: silenceThreshold,
+                    minSilenceFrames: minSilenceFrames) : nil
+                var newSeal = sealedSampleCount
+                var newSealClean = sealedClean
+                if stream != nil {
+                    if streamFinal { newSeal = totalSamples }
+                } else if finishing || quietNoise {
+                    newSeal = totalSamples
+                    newSealClean = true
+                } else if let cut = silenceCut, cut - sealedSampleCount >= 8000 {
+                    // End inside the pause so a segment cannot include speech from
+                    // the following sentence. Leave that audio for the next pass.
+                    newSeal = cut + minSilenceFrames * frameSamples
+                    newSealClean = true
+                } else if tailCount >= Self.forceChunkSamples {
+                    newSeal = totalSamples
+                    newSealClean = false
+                }
+
+                let sealAdvanced = newSeal > sealedSampleCount
+                // Decide before decoding so a final pass never needs a second decode for timing.
+                let decodeEnd = sealAdvanced ? newSeal : totalSamples
                 let chunk = recorder.getSamples(from: stream == nil ? tailStart : lastTranscribedTotal,
-                                                upTo: totalSamples)
+                                                upTo: decodeEnd)
                 guard !chunk.isEmpty || streamFinal else {
                     if finishing { break }
                     try? await Task.sleep(for: .milliseconds(250))
                     continue
                 }
-                lastTranscribedTotal = totalSamples
+                lastTranscribedTotal = decodeEnd
                 let timeOffset = Double(tailStart) / 16000.0
 
                 // Cap the wait so a GPU/Metal hang doesn't deadlock the live loop.
@@ -594,7 +611,7 @@ class AppState {
                             return try await stream.appendLive(samples: chunk, utteranceSamples: tailCount,
                                                                final: streamFinal)
                         }
-                        return try await self.service.transcribeChunk(samples: chunk)
+                        return try await self.service.transcribeChunk(samples: chunk, final: sealAdvanced)
                     }
                     try Task.checkCancellation()
                     if stream != nil { recorder.trimSamples(upTo: max(0, totalSamples - 4800)) }
@@ -610,47 +627,8 @@ class AppState {
                         )
                     }
 
-                    // Combine sealed (final) + freshly transcribed tail (interim) for display.
-                    let tailStartTime = Double(tailStart) / 16000.0
-                    var combined = sealedSegments
-                    if useOverlap {
-                        while let last = combined.last, last.start >= tailStartTime { combined.removeLast() }
-                    }
-                    for seg in tailSegments {
-                        var text = seg.text
-                        if useOverlap, let lastText = combined.last?.text {
-                            text = Self.trimOverlap(previous: lastText, current: text)
-                        }
-                        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            combined.append(TranscriptionSegment(
-                                start: seg.start, end: seg.end, text: text,
-                                words: text == seg.text ? seg.words : nil))
-                        }
-                    }
-
-                    // Advance the seal: to a trailing pause (clean), or forced once the tail has
-                    // grown past the cap without one. Everything before it becomes final.
-                    let silenceCut = stream == nil ? recorder.lastSilenceCut(
-                        searchFrom: sealedSampleCount, searchTo: totalSamples,
-                        frameSamples: frameSamples, silenceThreshold: silenceThreshold,
-                        minSilenceFrames: minSilenceFrames) : nil
-                    var newSeal = sealedSampleCount
-                    var newSealClean = sealedClean
-                    if stream != nil {
-                        if streamFinal { newSeal = totalSamples }
-                    } else if quietNoise {
-                        newSeal = totalSamples; newSealClean = true
-                    } else if let cut = silenceCut, cut - sealedSampleCount >= 8000 {
-                        newSeal = cut; newSealClean = true
-                    } else if tailCount >= Self.forceChunkSamples {
-                        newSeal = totalSamples; newSealClean = false
-                    }
-
-                    let sealAdvanced = newSeal > sealedSampleCount
+                    let overlapStart = useOverlap ? timeOffset : nil
                     if sealAdvanced {
-                        let sealTime = Double(newSeal) / 16000.0
-                        sealedSegments = combined
-                        while let last = sealedSegments.last, last.start >= sealTime { sealedSegments.removeLast() }
                         sealedSampleCount = newSeal
                         sealedClean = newSealClean
                         // Nothing behind a clean (silence) seal is needed again; keep 1s behind a
@@ -658,27 +636,26 @@ class AppState {
                         recorder.trimSamples(upTo: max(0, newSeal - (newSealClean ? 0 : contextSamples)))
                     }
 
-                    let snapshot = combined
-                    await MainActor.run {
-                        self.liveSegments = snapshot
+                    let clean = newSealClean
+                    let elapsed = Date().timeIntervalSince(lastInterimTranslation)
+                    let queued = await MainActor.run {
+                        guard !Task.isCancelled else { return false }
+                        let transcript = self.transcript
+                        transcript.update(tailSegments, overlapStart: overlapStart, seal: sealAdvanced)
                         self.throttledAutoSave()
+                        guard !finishing, self.enableLiveTranslation else { return false }
+                        let defaults = UserDefaults.standard
+                        let finalizedOnly = defaults.object(forKey: LiveRecordingPolicy.finalizedKey) as? Bool ?? true
+                        guard !(defaults.string(forKey: "targetLanguage") ?? "").isEmpty,
+                              let limit = LiveRecordingPolicy.translationLimit(
+                                count: transcript.count, sealed: transcript.sealedCount,
+                                advanced: sealAdvanced, clean: clean, finalizedOnly: finalizedOnly,
+                                elapsed: elapsed, fast: defaults.bool(forKey: LiveRecordingPolicy.fastTranslationKey))
+                        else { return false }
+                        self.enqueueLiveTranslation(through: limit)
+                        return true
                     }
-                    // Seal-anchored passes always translate. Between seals, also translate the
-                    // in-progress tail on a debounce so translations keep up with fast streaming
-                    // engines — the worker is single-flight/latest-wins and the dirty-scan skips
-                    // unchanged text, so this stays cheap and flicker is bounded to the tail.
-                    if !finishing && self.enableLiveTranslation && !snapshot.isEmpty {
-                        let targetLang = UserDefaults.standard.string(forKey: "targetLanguage") ?? ""
-                        let fast = UserDefaults.standard.bool(forKey: LiveRecordingPolicy.fastTranslationKey)
-                        let due = LiveRecordingPolicy.translationDue(sealed: sealAdvanced,
-                            elapsed: Date().timeIntervalSince(lastInterimTranslation), fast: fast)
-                        if !targetLang.isEmpty && due {
-                            lastInterimTranslation = Date()
-                            await MainActor.run {
-                                self.enqueueLiveTranslation(snapshot, countsSeals: sealAdvanced)
-                            }
-                        }
-                    }
+                    if queued { lastInterimTranslation = Date() }
                 } catch where stream != nil {
                     await MainActor.run {
                         guard !Task.isCancelled else { return }
@@ -686,6 +663,11 @@ class AppState {
                         self.liveError = "Live streaming stopped: \(error.localizedDescription)"
                         self.isLiveTranscribing = false
                     }
+                    break
+                } catch where finishing {
+                    // A provisional Whisper result has no word timings. Fall back
+                    // to file transcription if final decoding failed.
+                    await MainActor.run { self.isLiveTranscribing = false }
                     break
                 } catch is TimeoutError {
                     print("[AppState] live transcription chunk timed out after \(timeoutSeconds)s")
@@ -712,7 +694,7 @@ class AppState {
         service.unloadLiveModel()
         liveTranslationTask?.cancel()
         liveTranslationTask = nil
-        pendingTranslationSnapshot = nil
+        pendingTranslationLimit = nil
         isTranslationWorkerRunning = false
         translationFailureCount = 0
         translationAuthPaused = false
@@ -720,10 +702,7 @@ class AppState {
         liveError = nil
         liveTranslationError = nil
         // Clear live results (the final file transcription will replace them)
-        liveSegments = []
-        liveTranslatedSegments = []
-        liveTranslatedSourceTexts = []
-        liveTranslatedSealCount = []
+        transcript = LiveTranscript()
         enableLiveTranslation = false
         liveTranslationPaused = false
         removeLiveRecoveryFile()
@@ -771,9 +750,9 @@ class AppState {
         let now = Date()
         guard now.timeIntervalSince(lastAutoSaveTime) >= 15 else { return }
         lastAutoSaveTime = now
-        let language = liveTranslatedSegments.isEmpty ? nil : UserDefaults.standard.string(forKey: "targetLanguage")
-        recovery.save(.init(segments: liveSegments, translatedSegments: liveTranslatedSegments,
-                            translationLanguage: language))
+        let language = UserDefaults.standard.string(forKey: "targetLanguage")
+        if let patch = transcript.checkpoint(language: language) { recovery.save(patch) }
+        else { recovery.retry() }
     }
 
     private func removeLiveRecoveryFile() { recovery.remove() }
@@ -802,41 +781,26 @@ class AppState {
 
     // MARK: - Live Translation
 
-    /// Queue the latest translation snapshot. Since each snapshot is cumulative
-    /// (contains all segments so far), a newer one always supersedes an older one,
-    /// so we keep only the most recent. A single worker drains this slot.
     /// Pause or resume live translation on demand. When resuming, everything
     /// spoken during the pause is marked as already handled (sealed) so the
-    /// dirty-scan won't retroactively translate the skipped (native-language)
+    /// worker won't retroactively translate the skipped (native-language)
     /// portion — only segments transcribed from here on get translated.
     @MainActor
     func setLiveTranslationPaused(_ paused: Bool) {
         guard liveTranslationPaused != paused else { return }
         liveTranslationPaused = paused
         if paused {
-            // Stop calling the API immediately by dropping any queued snapshot.
-            pendingTranslationSnapshot = nil
+            // Drop queued work. A response already in flight cannot overwrite skipped rows.
+            pendingTranslationLimit = nil
         } else {
-            // Seal the current segments so they're not retranslated on resume.
-            let texts = liveSegments.map { $0.text.trimmingCharacters(in: .whitespaces) }
-            let n = texts.count
-            if liveTranslatedSegments.count < n {
-                liveTranslatedSegments += Array(repeating: "", count: n - liveTranslatedSegments.count)
-            }
-            liveTranslatedSourceTexts = texts
-            liveTranslatedSealCount = Array(repeating: Self.sealThreshold, count: n)
-            // Kick the worker so subsequent segments resume translating.
-            if isLiveTranscribing { enqueueLiveTranslation(liveSegments, countsSeals: true) }
+            transcript.skipThroughCurrent()
         }
     }
 
     @MainActor
-    private func enqueueLiveTranslation(_ segments: [TranscriptionSegment], countsSeals: Bool) {
-        guard !translationAuthPaused, !liveTranslationPaused else { return }
-        // A superseded seal-anchored snapshot keeps its seal-counting duty: the
-        // newer segments are cumulative, so counting seals on them is equivalent.
-        let carrySeals = countsSeals || (pendingTranslationSnapshot?.countsSeals ?? false)
-        pendingTranslationSnapshot = (segments: segments, countsSeals: carrySeals)
+    private func enqueueLiveTranslation(through limit: Int) {
+        guard limit > 0, !translationAuthPaused, !liveTranslationPaused else { return }
+        pendingTranslationLimit = limit
         guard !isTranslationWorkerRunning else { return }
         isTranslationWorkerRunning = true
         liveTranslationTask = Task { [weak self] in
@@ -844,123 +808,47 @@ class AppState {
         }
     }
 
+    @MainActor
     private func drainTranslationQueue() async {
-        while !Task.isCancelled {
-            let next: (segments: [TranscriptionSegment], countsSeals: Bool)? = await MainActor.run { [weak self] in
-                guard let self, !Task.isCancelled else { return nil }
-                if let snapshot = self.pendingTranslationSnapshot {
-                    self.pendingTranslationSnapshot = nil
-                    return snapshot
-                }
-                self.isTranslationWorkerRunning = false
-                return nil
+        defer {
+            if !Task.isCancelled { isTranslationWorkerRunning = false }
+        }
+        while !Task.isCancelled, pendingTranslationLimit != nil {
+            if translationFailureCount > 0 {
+                let delay = min(30_000, 500 << min(6, translationFailureCount - 1))
+                try? await Task.sleep(for: .milliseconds(delay))
             }
-            guard let (segments, countsSeals) = next else { return }
-            if segments.isEmpty { continue }
-            let targetLang = UserDefaults.standard.string(forKey: "targetLanguage") ?? ""
-            guard !targetLang.isEmpty else { continue }
-            await translateLiveSegments(segments, targetLang: targetLang, countsSeals: countsSeals)
-        }
-        // Cancellation is owned by stopLiveTranscription, which clears the slot.
-    }
-
-    private func translateLiveSegments(_ segments: [TranscriptionSegment], targetLang: String, countsSeals: Bool) async {
-        guard !Task.isCancelled else { return }
-
-        // Exponential backoff on repeated failures (500ms, 1s, 2s, ..., capped at 30s).
-        let failureCount = await MainActor.run { self.translationFailureCount }
-        if failureCount > 0 {
-            let delayMs = min(30_000, 500 << min(6, failureCount - 1))
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            guard !Task.isCancelled else { return }
-        }
-
-        let (existing, existingSourceTexts, sealCounts) = await MainActor.run {
-            (self.liveTranslatedSegments, self.liveTranslatedSourceTexts, self.liveTranslatedSealCount)
-        }
-
-        let (texts, dirtyIndex) = LiveRecordingPolicy.translationSuffix(
-            segments, existing: existing, existingSourceTexts: existingSourceTexts,
-            sealCounts: sealCounts, threshold: Self.sealThreshold)
-        let textsToTranslate = Array(texts.dropFirst(dirtyIndex))
-        guard !textsToTranslate.isEmpty else {
-            // Nothing to translate, but still need to update seal counts for stable suffix.
-            if countsSeals {
-                await MainActor.run { self.updateSealCounts(newSourceTexts: texts) }
-            }
-            return
-        }
-
-        // Use up to 2 clean translations before the dirty range as context
-        let contextStart = max(0, dirtyIndex - 2)
-        let contextPairs: [(original: String, translated: String)] = (contextStart..<dirtyIndex).compactMap { i in
-            guard i < texts.count, i < existing.count,
-                  !texts[i].isEmpty, !existing[i].isEmpty else { return nil }
-            return (original: texts[i], translated: existing[i])
-        }
-
-        do {
-            let newTranslations = try await TranslationService.translateSegmentsWithOpenAI(
-                segmentTexts: textsToTranslate, targetLanguage: targetLang,
-                previousTranslations: contextPairs)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                self.liveTranslatedSegments = Array(existing.prefix(dirtyIndex)) + newTranslations
-                self.liveTranslatedSourceTexts = texts
-                if countsSeals {
-                    self.updateSealCounts(newSourceTexts: texts)
-                }
-                self.translationFailureCount = 0
-                self.liveTranslationError = nil
-            }
-        } catch let err as TranslationError {
-            guard !Task.isCancelled else { return }
-            print("[Translation] OpenAI error: \(err)")
-            await MainActor.run {
+            guard !Task.isCancelled, let limit = pendingTranslationLimit else { return }
+            pendingTranslationLimit = nil
+            let target = UserDefaults.standard.string(forKey: "targetLanguage") ?? ""
+            guard !target.isEmpty, let batch = transcript.batch(through: limit) else { continue }
+            do {
+                let values = try await TranslationService.translateSegmentsWithOpenAI(
+                    segmentTexts: batch.texts, targetLanguage: target, previousTranslations: batch.context)
+                guard !Task.isCancelled else { return }
+                transcript.apply(values, to: batch)
+                translationFailureCount = 0
+                liveTranslationError = nil
+            } catch let err as TranslationError {
+                guard !Task.isCancelled else { return }
                 switch err {
                 case .authFailed, .invalidEndpoint:
                     // Pause translation entirely — retrying only wastes quota.
                     self.translationAuthPaused = true
                     self.liveTranslationError = err.errorDescription
-                    self.pendingTranslationSnapshot = nil
+                    self.pendingTranslationLimit = nil
                 default:
                     self.translationFailureCount += 1
                     if self.translationFailureCount >= 3 {
                         self.liveTranslationError = err.errorDescription
                     }
                 }
-                // Pad source-text tracking so next cycle can detect segments still needing translation.
-                if self.liveTranslatedSegments.count < texts.count {
-                    self.liveTranslatedSegments += Array(repeating: "", count: texts.count - self.liveTranslatedSegments.count)
-                    self.liveTranslatedSourceTexts += texts.suffix(texts.count - self.liveTranslatedSourceTexts.count)
-                }
-            }
-        } catch {
-            guard !Task.isCancelled else { return }
-            print("[Translation] error: \(error)")
-            await MainActor.run {
-                self.translationFailureCount += 1
-                if self.translationFailureCount >= 3 {
-                    self.liveTranslationError = error.localizedDescription
-                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                translationFailureCount += 1
+                if translationFailureCount >= 3 { liveTranslationError = error.localizedDescription }
             }
         }
-    }
-
-    /// Increment seal count for each segment whose source text matches last cycle; reset on change.
-    @MainActor
-    private func updateSealCounts(newSourceTexts: [String]) {
-        var updated: [Int] = []
-        updated.reserveCapacity(newSourceTexts.count)
-        for i in 0..<newSourceTexts.count {
-            if i < liveTranslatedSealCount.count, i < liveTranslatedSourceTexts.count,
-               liveTranslatedSourceTexts[i] == newSourceTexts[i] {
-                updated.append(min(Self.sealThreshold, liveTranslatedSealCount[i] + 1))
-            } else {
-                updated.append(1)
-            }
-        }
-        liveTranslatedSealCount = updated
     }
 
     // MARK: - Timeout helper

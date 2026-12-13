@@ -43,7 +43,13 @@ final class LiveReplayTests: XCTestCase {
                         result = try await nemotron.appendLive(samples: samples, utteranceSamples: end,
                                                               final: !optimized || end == pcm.count)
                     } else {
-                        result = try await whisper.transcribeChunk(samples: samples)
+                        let final = !optimized || end == pcm.count || end - seal >= AppState.forceChunkSamples
+                        result = try await whisper.transcribeChunk(samples: samples, final: final)
+                        if !final {
+                            XCTAssertTrue(result.segments.allSatisfy { $0.words == nil })
+                        } else if end == pcm.count {
+                            XCTAssertFalse(result.segments.flatMap { $0.words ?? [] }.isEmpty)
+                        }
                     }
                     calls += 1
                     sent += samples.count
@@ -66,6 +72,30 @@ final class LiveReplayTests: XCTestCase {
             }
         }
         await nemotron.unload()
+
+        // Alternate order to compare timestamp settings at identical cadence.
+        var timed: TimeInterval = 0
+        var draft: TimeInterval = 0
+        for round in 0..<3 {
+            var previous = 0
+            while previous < pcm.count {
+                let end = min(pcm.count, previous + AppState.nextLiveBatch(after: previous))
+                let samples = Array(pcm.prefix(end))
+                var reference: [TranscriptionSegment]?
+                for baseline in (round.isMultiple(of: 2) ? [true, false] : [false, true]) {
+                    let start = Date()
+                    let result = try await whisper.transcribeChunk(samples: samples, final: baseline || end == pcm.count)
+                    let elapsed = Date().timeIntervalSince(start)
+                    if baseline { timed += elapsed } else { draft += elapsed }
+                    if end == pcm.count {
+                        if let reference { XCTAssertTrue(reference == result.segments, "Final word timings changed") }
+                        reference = result.segments
+                    }
+                }
+                previous = end
+            }
+        }
+        print("Matched cadence: always timed=\(timed), final timing only=\(draft)")
 
         // Quit with a loaded model and an outstanding decode. A late queued
         // request must fail without recreating the Metal context.

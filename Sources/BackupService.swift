@@ -38,6 +38,7 @@ enum BackupService {
         var translationAPIKey: String?
         var ignoreNoise: Bool?
         var refineLive: Bool?
+        var finalizedOnly: Bool?
         var fastTranslation: Bool?
         var liveTranslationPref: Bool?
         var recentRecordingApps: [String]?
@@ -71,6 +72,7 @@ enum BackupService {
             translationAPIKey: d.string(forKey: "translationAPIKey"),
             ignoreNoise: d.object(forKey: LiveRecordingPolicy.noiseKey) as? Bool,
             refineLive: d.object(forKey: LiveRecordingPolicy.refineKey) as? Bool,
+            finalizedOnly: d.object(forKey: LiveRecordingPolicy.finalizedKey) as? Bool,
             fastTranslation: d.object(forKey: LiveRecordingPolicy.fastTranslationKey) as? Bool,
             liveTranslationPref: d.object(forKey: "liveTranslationPref") == nil
                 ? nil : d.bool(forKey: "liveTranslationPref"),
@@ -139,6 +141,7 @@ enum BackupService {
         set(c.translationAPIKey, "translationAPIKey")
         if let value = c.ignoreNoise { d.set(value, forKey: LiveRecordingPolicy.noiseKey) }
         if let value = c.refineLive { d.set(value, forKey: LiveRecordingPolicy.refineKey) }
+        if let value = c.finalizedOnly { d.set(value, forKey: LiveRecordingPolicy.finalizedKey) }
         if let value = c.fastTranslation { d.set(value, forKey: LiveRecordingPolicy.fastTranslationKey) }
         if let pref = c.liveTranslationPref { d.set(pref, forKey: "liveTranslationPref") }
         if let apps = c.recentRecordingApps { d.set(apps, forKey: "recentRecordingApps") }

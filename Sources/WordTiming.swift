@@ -3,6 +3,33 @@ import Foundation
 /// Converts model tokens into linguistic words without losing UTF-8 fragments,
 /// whitespace, punctuation, or the original text. Chinese uses native word breaking.
 enum WordTiming {
+    /// Keep timing for the remaining text after forced-boundary overlap removal.
+    static func retainedSuffix(_ words: [TranscriptionWord]?, text: String) -> [TranscriptionWord]? {
+        guard let words, !text.isEmpty else { return nil }
+        let source = words.map(\.text).joined()
+        guard let range = source.range(of: text, options: .backwards),
+              source[range.upperBound...].allSatisfy({ $0.isWhitespace }) else { return nil }
+        let start = source.distance(from: source.startIndex, to: range.lowerBound)
+        var offset = 0
+        var retained: [TranscriptionWord] = []
+        for word in words {
+            let end = offset + word.text.count
+            let lower = max(start, offset)
+            let upper = min(start + text.count, end)
+            if lower < upper {
+                let part = word.text.dropFirst(lower - offset).prefix(upper - lower)
+                if retained.isEmpty && part.allSatisfy({ $0.isWhitespace }) {
+                    offset = end
+                    continue
+                }
+                let prefix = retained.isEmpty ? String(text.prefix(lower - start)) : ""
+                retained.append(.init(start: word.start, end: word.end, text: prefix + part))
+            }
+            offset = end
+        }
+        return retained
+    }
+
     struct Token {
         let bytes: [UInt8]
         let start: Double

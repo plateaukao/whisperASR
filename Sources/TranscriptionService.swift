@@ -184,7 +184,7 @@ final class TranscriptionService: @unchecked Sendable {
 
     /// Transcribe raw 16kHz mono PCM Float32 samples directly (used for live transcription during recording).
     /// Uses the live model selection (falling back to the main model) and runs on a background queue.
-    func transcribeChunk(samples: [Float]) async throws -> TranscriptionResult {
+    func transcribeChunk(samples: [Float], final: Bool = true) async throws -> TranscriptionResult {
         guard !samples.isEmpty else {
             return TranscriptionResult(text: "", segments: [])
         }
@@ -200,7 +200,8 @@ final class TranscriptionService: @unchecked Sendable {
                 }
 
                 let liveThreads = min(4, max(1, Int32(ProcessInfo.processInfo.activeProcessorCount / 4)))
-                let (params, langCStr) = self.makeBaseParams(threadCount: liveThreads)
+                var (params, langCStr) = self.makeBaseParams(threadCount: liveThreads)
+                params.token_timestamps = final
                 defer { free(langCStr) }
 
                 let result = samples.withUnsafeBufferPointer { buf in
@@ -230,7 +231,7 @@ final class TranscriptionService: @unchecked Sendable {
                         start: Double(t0) / 100.0,
                         end: Double(t1) / 100.0,
                         text: text,
-                        words: Self.wordTimings(ctx: ctx, segment: i, text: text)
+                        words: final ? Self.wordTimings(ctx: ctx, segment: i, text: text) : nil
                     ))
                     fullText += text
                 }

@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("modelPath") private var modelPath = ""
     @AppStorage(LiveRecordingPolicy.noiseKey) private var ignoreNoise = false
     @AppStorage(LiveRecordingPolicy.refineKey) private var refineLive = true
+    @AppStorage(LiveRecordingPolicy.finalizedKey) private var finalizedOnly = true
     @AppStorage(LiveRecordingPolicy.fastTranslationKey) private var fastTranslation = false
     @AppStorage("targetLanguage") private var targetLanguage = ""
     @AppStorage("translationEndpoint") private var translationEndpoint = ""
@@ -140,9 +141,15 @@ struct SettingsView: View {
             }
 
             Section("Translation") {
-                Toggle("Faster live translation", isOn: $fastTranslation)
-                Text("Update interim translations every 2 seconds instead of 5. Finalized speech is translated immediately.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Translate finalized speech only", isOn: $finalizedOnly)
+                if finalizedOnly {
+                    Text("Wait for a speech pause or the end of recording before sending text for translation.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Toggle("Faster live translation", isOn: $fastTranslation)
+                    Text("Update interim translations every 2 seconds instead of 5.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Picker("Target Language", selection: $targetLanguage) {
                     Text("Off").tag("")
                     ForEach(TargetLanguage.available) { lang in

@@ -6,6 +6,27 @@ final class LiveRecordingPolicyTests: XCTestCase {
         TranscriptionSegment(start: 0, end: 1, text: text)
     }
 
+    func testFinalOnlyNeverSendsDraftOrForcedCut() {
+        func input(_ advanced: Bool, _ clean: Bool, only: Bool = true) -> Int? {
+            LiveRecordingPolicy.translationLimit(count: 2, sealed: 1,
+                advanced: advanced, clean: clean, finalizedOnly: only, elapsed: 60, fast: true)
+        }
+        XCTAssertNil(input(false, true))
+        XCTAssertNil(input(true, false))
+        XCTAssertEqual(input(true, true), 1)
+        XCTAssertEqual(input(false, true, only: false), 2)
+    }
+
+    func testOverlapRetainsFinalWordTimes() {
+        let words = [TranscriptionWord(start: 0, end: 1, text: "hello "),
+                     TranscriptionWord(start: 1, end: 2, text: "world ")]
+        let text = AppState.trimOverlap(previous: "hello", current: "hello world ")
+        let timed = WordTiming.retainedSuffix(words, text: text)
+        XCTAssertEqual(timed?.map(\.text).joined(), text)
+        XCTAssertEqual(timed?.first?.start, 1)
+        XCTAssertEqual(timed?.last?.end, 2)
+    }
+
     func testTranslationCadenceAndSeals() {
         for fast in [true, false] {
             var last = 0
@@ -21,27 +42,70 @@ final class LiveRecordingPolicyTests: XCTestCase {
         }
     }
 
-    func testTranslationSuffixSkipsPausedPrefixAndRetriesMissingText() {
-        let segments = ["paused", " stable ", "changed"].map(segment)
-        let (texts, index) = LiveRecordingPolicy.translationSuffix(segments,
-            existing: ["", "ok", "old"], existingSourceTexts: ["paused", "stable", "draft"],
-            sealCounts: [3, 1, 0], threshold: 3)
-        XCTAssertEqual(texts, ["paused", "stable", "changed"])
-        XCTAssertEqual(index, 2)
-        for (existing, expected) in [(["", "ok", "done"], 3), (["", "", "done"], 1), ([""], 1)] {
-            XCTAssertEqual(LiveRecordingPolicy.translationSuffix(segments, existing: existing,
-                existingSourceTexts: texts, sealCounts: [3, 1, 0], threshold: 3).1, expected)
-        }
-        XCTAssertEqual(LiveRecordingPolicy.translationSuffix([], existing: ["ok"],
-            existingSourceTexts: ["old"], sealCounts: [3], threshold: 3).1, 0)
+    func testTranslationSuffixSkipsPausedPrefixAndRetriesMissingText() throws {
+        let transcript = LiveTranscript()
+        transcript.update([segment("paused")], seal: true)
+        transcript.skipThroughCurrent()
+        transcript.update([segment(" stable "), segment("changed")], seal: true)
+        let batch = try XCTUnwrap(transcript.batch(through: 3))
+        XCTAssertEqual(batch.texts, ["stable", "changed"])
+        transcript.apply(["ok", ""], to: batch)
+        let retry = try XCTUnwrap(transcript.batch(through: 3))
+        XCTAssertEqual(retry.start, 2)
+        XCTAssertEqual(retry.context.first?.translated, "ok")
+        transcript.apply(["done"], to: retry)
+        XCTAssertNil(transcript.batch(through: 3))
+        XCTAssertEqual(transcript.translations, ["", "ok", "done"])
     }
 
-    func testLateDraftCannotAttachToRevisedFinalText() {
-        let segments = [" kept ", "revised"].map(segment)
-        XCTAssertEqual(LiveRecordingPolicy.alignedTranslations(segments, sources: ["kept", "draft", "extra"],
-            translations: ["ok", "incorrect", "extra"]), ["ok", ""])
-        XCTAssertEqual(LiveRecordingPolicy.alignedTranslations(segments, sources: ["different"],
-            translations: ["stale"]), [])
+    func testLateDraftCannotAttachToRevisedFinalText() throws {
+        let transcript = LiveTranscript()
+        transcript.update(["kept", "draft", "extra"].map(segment), seal: false)
+        let batch = try XCTUnwrap(transcript.batch(through: 3))
+        transcript.update(["kept", "revised"].map(segment), seal: true)
+        transcript.apply(["ok", "wrong", "extra"], to: batch)
+        XCTAssertEqual(transcript.translations, ["ok"])
+        XCTAssertEqual(transcript.batch(through: 2)?.texts, ["revised"])
+    }
+
+    func testLongMeetingUpdatesOnlyTail() throws {
+        let transcript = LiveTranscript()
+        for i in 0..<10000 {
+            transcript.update([segment("sentence \(i)")], seal: true)
+            let batch = try XCTUnwrap(transcript.batch(through: transcript.count))
+            XCTAssertEqual(batch.texts.count, 1)
+            transcript.apply(["done"], to: batch)
+        }
+        let first = try XCTUnwrap(transcript.row(0))
+        XCTAssertEqual(transcript.checkpoint(language: "es")?.segments.count, 10000)
+        for i in 0..<1000 {
+            transcript.update([segment("draft \(i)")], seal: false)
+            XCTAssertNil(transcript.batch(through: transcript.sealedCount))
+            let patch = try XCTUnwrap(transcript.checkpoint(language: "es"))
+            XCTAssertEqual(patch.offset, 10000)
+            XCTAssertEqual(patch.segments.count, 1)
+        }
+        XCTAssertTrue(first === transcript.row(0))
+        XCTAssertEqual(transcript.count, 10001)
+        XCTAssertNil(transcript.checkpoint(language: "es"))
+    }
+
+    func testRecoveryReplaysPatchesAndIgnoresTruncatedWrite() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = LiveRecoveryStore(url: url)
+        defer { store.remove() }
+        let legacy = LiveRecoveryData(segments: [segment("old")], fullText: "old", translatedSegments: [],
+                                      translationLanguage: nil, savedAt: Date())
+        try JSONEncoder().encode(legacy).write(to: url)
+        XCTAssertEqual(store.load()?.fullText, "old")
+        store.save(.init(segments: [segment("A"), segment("draft")], translatedSegments: ["Uno"], translationLanguage: "es"))
+        store.save(.init(offset: 1, segments: [segment("B")], translatedSegments: ["Dos"], translationLanguage: "es"))
+        XCTAssertEqual(store.load()?.fullText, "AB")
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{".utf8))
+        try handle.close()
+        XCTAssertEqual(LiveRecoveryStore(url: url).load()?.translatedSegments, ["Uno", "Dos"])
     }
 
     func testRefinementRequiresUsableLiveResultToSkipMainPass() {
@@ -90,11 +154,13 @@ final class LiveRecordingPolicyTests: XCTestCase {
         XCTAssertNil(old.refineLive)
         var updated = old
         updated.refineLive = false
+        updated.finalizedOnly = false
         updated.fastTranslation = true
         updated.ignoreNoise = true
         let data = try JSONEncoder().encode(updated)
         let restored = try JSONDecoder().decode(BackupService.BackupConfiguration.self, from: data)
         XCTAssertEqual(restored.refineLive, false)
+        XCTAssertEqual(restored.finalizedOnly, false)
         XCTAssertEqual(restored.fastTranslation, true)
         XCTAssertEqual(restored.ignoreNoise, true)
     }
