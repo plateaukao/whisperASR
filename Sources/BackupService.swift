@@ -40,8 +40,8 @@ enum BackupService {
         var recentRecordingApps: [String]?
         var recordingSource: String?
         var recordingAppBundleID: String?
+        var recordingAppBundleIDs: [String]?
         var recordingIncludeMicrophone: Bool?
-        var recordingReduceSpeakerEcho: Bool?
         /// Meeting-minutes prompts as their raw JSON (the UserDefaults blob).
         var minutesPromptsJSON: String?
         var selectedMinutesPromptID: String?
@@ -50,6 +50,7 @@ enum BackupService {
         var diarizationUseOffline: Bool?
         var diarizationUseNemotron: Bool?
         var diarizationUseSpeakerKit: Bool?
+        var defaultSpeakerID: String?
         var transcriptionExportFolderPath: String?
     }
 
@@ -70,8 +71,8 @@ enum BackupService {
             recentRecordingApps: d.stringArray(forKey: "recentRecordingApps"),
             recordingSource: d.string(forKey: "recordingSource"),
             recordingAppBundleID: d.string(forKey: "recordingAppBundleID"),
+            recordingAppBundleIDs: d.stringArray(forKey: "recordingAppBundleIDs"),
             recordingIncludeMicrophone: d.object(forKey: "recordingIncludeMicrophone") as? Bool,
-            recordingReduceSpeakerEcho: d.object(forKey: "recordingReduceSpeakerEcho") as? Bool,
             minutesPromptsJSON: d.data(forKey: MinutesPromptStore.promptsKey)
                 .flatMap { String(data: $0, encoding: .utf8) },
             selectedMinutesPromptID: d.string(forKey: MinutesPromptStore.selectedKey),
@@ -85,6 +86,7 @@ enum BackupService {
                 ? nil : d.bool(forKey: DiarizationService.useNemotronKey),
             diarizationUseSpeakerKit: d.object(forKey: DiarizationService.useSpeakerKitKey) == nil
                 ? nil : d.bool(forKey: DiarizationService.useSpeakerKitKey),
+            defaultSpeakerID: d.string(forKey: SpeakerLibrary.defaultSpeakerIDKey),
             transcriptionExportFolderPath: d.string(forKey: TranscriptionStore.exportFolderPathKey)
         )
 
@@ -133,8 +135,8 @@ enum BackupService {
         if let apps = c.recentRecordingApps { d.set(apps, forKey: "recentRecordingApps") }
         set(c.recordingSource, "recordingSource")
         set(c.recordingAppBundleID, "recordingAppBundleID")
+        if let ids = c.recordingAppBundleIDs { d.set(ids, forKey: "recordingAppBundleIDs") }
         if let mic = c.recordingIncludeMicrophone { d.set(mic, forKey: "recordingIncludeMicrophone") }
-        if let echo = c.recordingReduceSpeakerEcho { d.set(echo, forKey: "recordingReduceSpeakerEcho") }
         if let prompts = c.minutesPromptsJSON?.data(using: .utf8) {
             d.set(prompts, forKey: MinutesPromptStore.promptsKey)
         }
@@ -144,6 +146,7 @@ enum BackupService {
         if let speakerKit = c.diarizationUseSpeakerKit { d.set(speakerKit, forKey: DiarizationService.useSpeakerKitKey) }
         if let nemotron = c.diarizationUseNemotron { d.set(nemotron, forKey: DiarizationService.useNemotronKey) }
         if let offline = c.diarizationUseOffline { d.set(offline, forKey: DiarizationService.useOfflineKey) }
+        set(c.defaultSpeakerID, SpeakerLibrary.defaultSpeakerIDKey)
         set(c.transcriptionExportFolderPath, TranscriptionStore.exportFolderPathKey)
         MinutesPromptStore.shared.reloadFromDefaults()
 

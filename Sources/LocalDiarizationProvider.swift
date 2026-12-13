@@ -121,13 +121,17 @@ struct LocalDiarizationProvider: DiarizationProvider {
 
             // Enrolling under the profile's UUID means the diarizer hands the
             // cluster back with that same id, so recognition needs no lookup.
-            speakers.append(Speaker(
-                id: known.speakerID.uuidString,
-                name: known.name,
-                currentEmbedding: embedding,
-                isPermanent: true
-            ))
-            enrollment.enrolledIDs.insert(known.speakerID.uuidString)
+            // Only register the newest sample per speaker with FluidAudio's
+            // online tracker, while keeping all samples in `references` for the
+            // post-pass cosine matcher.
+            if enrollment.enrolledIDs.insert(known.speakerID.uuidString).inserted {
+                speakers.append(Speaker(
+                    id: known.speakerID.uuidString,
+                    name: known.name,
+                    currentEmbedding: embedding,
+                    isPermanent: true
+                ))
+            }
             enrollment.namesByID[known.speakerID] = known.name
             enrollment.references.append(
                 SpeakerEmbeddingMatcher.Reference(speakerID: known.speakerID, embedding: embedding))

@@ -39,10 +39,15 @@ struct OpenAIDiarizationProvider: DiarizationProvider {
         }
 
         // Only voices with a sample still on disk are worth sending, and the API
-        // caps how many it accepts — the most recently used speakers win.
+        // caps how many it accepts — keep one (the newest) sample per speaker.
+        var seenSpeakers: Set<UUID> = []
         let enrolled = Array(
             knownSpeakers
-                .filter { !$0.name.isEmpty && FileManager.default.fileExists(atPath: $0.fileURL.path) }
+                .filter {
+                    !$0.name.isEmpty
+                        && FileManager.default.fileExists(atPath: $0.fileURL.path)
+                        && seenSpeakers.insert($0.speakerID).inserted
+                }
                 .prefix(Self.maxKnownSpeakers))
 
         var request = URLRequest(url: try Self.endpointURL())

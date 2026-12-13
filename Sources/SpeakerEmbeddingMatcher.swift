@@ -13,12 +13,11 @@ import Foundation
 /// so a voice recorded in an earlier session is still identified.
 enum SpeakerEmbeddingMatcher {
 
-    /// Minimum cosine similarity to accept a match. Deliberately strict —
-    /// stricter than the diarizer's own acceptance (FluidAudio compares cosine
-    /// *distance* against ~0.84, i.e. similarity above ~0.16) — because this pass
-    /// only names clusters the diarizer left anonymous, and a false name is worse
-    /// than no name.
-    static let minSimilarity: Float = 0.65
+    /// Minimum cosine similarity to accept a match. Stricter than the diarizers'
+    /// own clustering thresholds (Pyannote/SpeakerKit uses cosine distance <= 0.60,
+    /// i.e. similarity >= 0.40; FluidAudio ~0.16), while allowing realistic
+    /// cross-session variation (0.50–0.65) protected by the uniqueness margin below.
+    static let minSimilarity: Float = 0.50
 
     /// A known voice to match against.
     struct Reference: Equatable {

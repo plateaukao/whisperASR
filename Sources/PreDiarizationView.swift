@@ -13,9 +13,17 @@ struct PreDiarizationView: View {
     let onStart: ([UUID]?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedIDs: Set<UUID> = []
+    @State private var selectedIDs: Set<UUID>
+
+    @MainActor
+    init(onStart: @escaping ([UUID]?) -> Void) {
+        self.onStart = onStart
+        let initial: Set<UUID> = SpeakerLibrary.defaultSpeakerID().map { [$0] } ?? []
+        _selectedIDs = State(initialValue: initial)
+    }
 
     private var knownSpeakers: [SpeakerProfile] { SpeakerLibrary.speakers }
+    private var defaultSpeakerID: UUID? { SpeakerLibrary.defaultSpeakerID() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -45,6 +53,15 @@ struct PreDiarizationView: View {
                                     .fill(Color(nsColor: NSColor(hexString: speaker.colorHex) ?? .systemGray))
                                     .frame(width: 12, height: 12)
                                 Text(speaker.name)
+                                if speaker.id == defaultSpeakerID {
+                                    Text("Default")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.secondary.opacity(0.15))
+                                        .clipShape(Capsule())
+                                }
                                 if speaker.recordingCount > 0 {
                                     Text("· \(speaker.recordingCount) recording\(speaker.recordingCount == 1 ? "" : "s")")
                                         .font(.caption)

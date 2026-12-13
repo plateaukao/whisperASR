@@ -18,9 +18,34 @@ final class SpeakerKitDiarizationTests: XCTestCase {
         XCTAssertTrue(DiarizationService.provider(defaults: defaults) is NemotronDiarizationProvider)
         let old = try JSONDecoder().decode(BackupService.BackupConfiguration.self, from: Data("{}".utf8))
         XCTAssertNil(old.diarizationUseSpeakerKit)
-        let saved = BackupService.BackupConfiguration(diarizationUseSpeakerKit: true)
-        XCTAssertEqual(try JSONDecoder().decode(BackupService.BackupConfiguration.self,
-            from: JSONEncoder().encode(saved)).diarizationUseSpeakerKit, true)
+        XCTAssertNil(old.defaultSpeakerID)
+        let speakerID = UUID().uuidString
+        let saved = BackupService.BackupConfiguration(diarizationUseSpeakerKit: true, defaultSpeakerID: speakerID)
+        let decoded = try JSONDecoder().decode(BackupService.BackupConfiguration.self,
+            from: JSONEncoder().encode(saved))
+        XCTAssertEqual(decoded.diarizationUseSpeakerKit, true)
+        XCTAssertEqual(decoded.defaultSpeakerID, speakerID)
+    }
+
+    func testMatcherAcceptsCrossSessionSimilarityAndMultipleReferences() {
+        let id = UUID()
+        let other = UUID()
+        // Cosine similarity between [1, 0] and [0.55, 0.835] is ~0.55 (>= 0.50).
+        let clusters = [(id: "0", embedding: [Float(1), 0])]
+        let refs: [SpeakerEmbeddingMatcher.Reference] = [
+            .init(speakerID: id, embedding: [0.2, 0.98]),      // weak sample from noisy session
+            .init(speakerID: id, embedding: [0.55, 0.835]),    // better sample from another session
+            .init(speakerID: other, embedding: [0.3, 0.954])
+        ]
+        let matched = SpeakerEmbeddingMatcher.assign(clusters: clusters, references: refs)
+        XCTAssertEqual(matched["0"], id)
+
+        // Below threshold (~0.45) must still be rejected.
+        let weak = SpeakerEmbeddingMatcher.assign(
+            clusters: clusters,
+            references: [.init(speakerID: id, embedding: [0.45, 0.893])]
+        )
+        XCTAssertTrue(weak.isEmpty)
     }
 
     func testRawTurnsKeepOverlapAndRejectInvalidOrPaddedTimes() {
@@ -51,9 +76,10 @@ final class SpeakerKitDiarizationTests: XCTestCase {
         XCTAssertFalse(result.turns.isEmpty)
         XCTAssertTrue(result.turns.allSatisfy { $0.start >= 0 && $0.end > $0.start })
         let id = UUID()
+        let refURL = ProcessInfo.processInfo.environment["SPEAKERKIT_TEST_REF"].map { URL(fileURLWithPath: $0) } ?? url
         let recognized = try await provider.diarize(audioURL: url,
             knownSpeakers: [.init(speakerID: id, sampleID: UUID(), name: "Test Voice",
-                                 fileURL: url, embedding: [1])], progress: { _ in })
+                                 fileURL: refURL, embedding: [1])], progress: { _ in })
         XCTAssertTrue(recognized.turns.contains { $0.speakerID == id },
                       "SpeakerKit must extract its own reference, ignoring the incompatible legacy embedding.")
         XCTAssertTrue(recognized.extractedEmbeddings.isEmpty)

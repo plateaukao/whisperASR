@@ -75,7 +75,11 @@ private actor SpeakerKitDiarizationRuntime {
         let audio = try await AudioLoader.loadSamples(url: audioURL)
         guard !audio.isEmpty else { throw DiarizationError.providerUnavailable("the audio file is empty") }
         try Task.checkCancellation()
-        let options = PyannoteDiarizationOptions(useExclusiveReconciliation: false, centroidSource: .trainableOnly)
+        // Use .finalAssignment for centroids: VBx clustering itself still filters
+        // on nonOverlappedFrameRatio internally, while .finalAssignment ensures
+        // short-speaking participants and 2-5 s reference clips (padded into 10 s
+        // Pyannote windows) still receive a centroid instead of being silently dropped.
+        let options = PyannoteDiarizationOptions(useExclusiveReconciliation: false, centroidSource: .finalAssignment)
         let result = try await kit.diarize(audioArray: audio, options: options) { update in
             progress(0.25 + min(1, max(0, update.fractionCompleted)) * 0.65)
         }
@@ -88,12 +92,31 @@ private actor SpeakerKitDiarizationRuntime {
         for (index, known) in knownSpeakers.enumerated() {
             try Task.checkCancellation()
             do {
-                let samples = try await AudioLoader.loadSamples(url: known.fileURL)
-                guard !samples.isEmpty else { continue }
+                let rawSamples = try await AudioLoader.loadSamples(url: known.fileURL)
+                guard !rawSamples.isEmpty else { continue }
+                // Pyannote segments audio in 10 s windows; padding a 2–5 s reference clip
+                // with 5–8 s of dead zeros skews preprocessor normalization and lowers
+                // cosine similarity against full-recording centroids. Tile short clips
+                // to fill a full 10 s window so the embedder sees 100% speech.
+                let minWindowSamples = 16_000 * 10
+                let samples: [Float]
+                if rawSamples.count < minWindowSamples {
+                    var tiled: [Float] = []
+                    tiled.reserveCapacity(minWindowSamples)
+                    while tiled.count < minWindowSamples {
+                        let remaining = minWindowSamples - tiled.count
+                        tiled.append(contentsOf: rawSamples.prefix(remaining))
+                    }
+                    samples = tiled
+                } else {
+                    samples = rawSamples
+                }
                 let reference = try await kit.diarize(audioArray: samples,
-                    options: PyannoteDiarizationOptions(numberOfSpeakers: 1, centroidSource: .trainableOnly))
+                    options: PyannoteDiarizationOptions(numberOfSpeakers: 1, centroidSource: .finalAssignment))
                 if let embedding = reference.speakerCentroidEmbeddings.sorted(by: { $0.key < $1.key }).first?.value {
                     references.append(.init(speakerID: known.speakerID, embedding: embedding))
+                } else {
+                    print("[Diarization] SpeakerKit produced no centroid for voice reference \(known.name) (\(known.fileURL.lastPathComponent))")
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { print("[Diarization] skipping unreadable SpeakerKit voice reference: \(error.localizedDescription)") }
@@ -102,8 +125,21 @@ private actor SpeakerKitDiarizationRuntime {
         try Task.checkCancellation()
         let clusters = result.speakerCentroidEmbeddings.sorted { $0.key < $1.key }
             .map { (id: String($0.key), embedding: $0.value) }
-        let identities = SpeakerEmbeddingMatcher.assign(clusters: clusters, references: references, turns: turns)
         let names = Dictionary(knownSpeakers.map { ($0.speakerID, $0.name) }, uniquingKeysWith: { first, _ in first })
+        if !knownSpeakers.isEmpty {
+            for cluster in clusters {
+                let scores = references.map { ref in
+                    let name = names[ref.speakerID] ?? ref.speakerID.uuidString
+                    let sim = SpeakerEmbeddingMatcher.cosineSimilarity(cluster.embedding, ref.embedding)
+                    return "\(name)=\(String(format: "%.3f", sim))"
+                }.joined(separator: ", ")
+                print("[Diarization] SpeakerKit cluster \(cluster.id) (dim=\(cluster.embedding.count)) scores: [\(scores)]")
+            }
+        }
+        let identities = SpeakerEmbeddingMatcher.assign(clusters: clusters, references: references, turns: turns)
+        if !knownSpeakers.isEmpty {
+            print("[Diarization] SpeakerKit matched \(identities.count)/\(clusters.count) clusters using \(references.count)/\(knownSpeakers.count) reference samples")
+        }
         progress(1)
         return .init(turns: turns.map { turn in
             let id = identities[turn.label]

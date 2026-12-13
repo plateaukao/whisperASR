@@ -337,7 +337,7 @@
       <div class="hero-actions">
         <a href="https://github.com/plateaukao/whisperASR/releases/latest/download/WhisperASR.zip" class="btn btn-solid">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span data-i18n="btn_download">Download v0.8.0</span>
+          <span data-i18n="btn_download">Download v0.16.0</span>
         </a>
         <a href="https://github.com/plateaukao/whisperASR" class="btn btn-outline">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -365,9 +365,9 @@
           <div class="feat-body">
             <div class="feat-icon">🎙</div>
             <h3 data-i18n="f_live_h">Live transcription<br /><em>+ translation</em></h3>
-            <p data-i18n="f_live_p">Record any app's audio system-wide — Zoom, YouTube, podcasts — and watch the transcript appear word by word with simultaneous translation flowing alongside it.</p>
+            <p data-i18n="f_live_p">Record one or more apps — Zoom, YouTube, podcasts — or all system audio mixed with your microphone, and watch the transcript appear word by word with simultaneous translation flowing alongside it.</p>
             <div class="feat-pills">
-              <div class="pill" data-i18n="f_live_p1">Pick any app to record</div>
+              <div class="pill" data-i18n="f_live_p1">Single app, multi-app, or all system audio</div>
               <div class="pill" data-i18n="f_live_p2">Word-by-word live output</div>
               <div class="pill" data-i18n="f_live_p3">Translate as you listen</div>
             </div>
@@ -394,7 +394,7 @@
           <div class="feat-body">
             <div class="feat-icon">🌐</div>
             <h3 data-i18n="f_bi_h">Bilingual<br /><em>output</em></h3>
-            <p data-i18n="f_bi_p">Every segment shows the original transcript alongside your translation in teal. Export the transcript to a text file when done.</p>
+            <p data-i18n="f_bi_p">Every segment shows the original transcript alongside your translation in teal, with on-device speaker diarization, known voice recognition, and a configurable default speaker.</p>
           </div>
           <div class="feat-ss">
             <img src="screenshots/transcript.png" alt="Bilingual transcript" />
@@ -481,20 +481,20 @@
         eyebrow: 'Live transcription &amp; translation',
         hero_title: 'Transcribe any audio.<br /><em>Translate it instantly.</em>',
         hero_desc: "Real-time transcription and translation of any app's audio — powered by whisper.cpp on your Mac's Metal GPU. Completely private, fully on-device. And when the meeting ends, one click turns the transcript into meeting minutes.",
-        btn_download: 'Download v0.8.0',
+        btn_download: 'Download v0.16.0',
         btn_features: 'See features ↓',
         hero_meta: 'macOS 14+ · Apple Silicon · Free &amp; Open Source',
         pill_recording: 'Recording',
         features_label: 'Features',
         f_live_h: 'Live transcription<br /><em>+ translation</em>',
-        f_live_p: "Record any app's audio system-wide — Zoom, YouTube, podcasts — and watch the transcript appear word by word with simultaneous translation flowing alongside it.",
-        f_live_p1: 'Pick any app to record',
+        f_live_p: "Record one or more apps — Zoom, YouTube, podcasts — or all system audio mixed with your microphone, and watch the transcript appear word by word with simultaneous translation flowing alongside it.",
+        f_live_p1: 'Single app, multi-app, or all system audio',
         f_live_p2: 'Word-by-word live output',
         f_live_p3: 'Translate as you listen',
         f_file_h: 'File<br /><em>transcription</em>',
         f_file_p: 'Drag &amp; drop any audio or video file. WhisperASR transcribes it with a live progress bar and time estimate. MP3, M4A, MP4, MOV and more.',
         f_bi_h: 'Bilingual<br /><em>output</em>',
-        f_bi_p: 'Every segment shows the original transcript alongside your translation in teal. Export the transcript to a text file when done.',
+        f_bi_p: 'Every segment shows the original transcript alongside your translation in teal, with on-device speaker diarization, known voice recognition, and a configurable default speaker.',
         f_min_h: 'Meeting minutes<br /><em>in one click</em>',
         f_min_p: 'Pick a prompt from the transcript toolbar and WhisperASR turns the whole transcript into structured minutes — summary, decisions, action items — rendered as clean HTML. Copy them fully formatted into Mail, Word or Google Docs, or export as a file.',
         f_min_p1: 'Custom prompt templates for different meetings',
@@ -521,20 +521,20 @@
         eyebrow: '即時轉錄與翻譯',
         hero_title: '轉錄任何音訊。<br /><em>即時翻譯。</em>',
         hero_desc: '即時轉錄並翻譯任何應用程式的聲音 — 由 whisper.cpp 驅動，在 Mac 的 Metal GPU 上運行。完全私密、全程在本機處理。會議結束後，一鍵把逐字稿變成會議記錄。',
-        btn_download: '下載 v0.8.0',
+        btn_download: '下載 v0.16.0',
         btn_features: '功能介紹 ↓',
         hero_meta: 'macOS 14+ · Apple Silicon · 免費開源',
         pill_recording: '錄製中',
         features_label: '功能特色',
         f_live_h: '即時轉錄<br /><em>+ 同步翻譯</em>',
-        f_live_p: '系統層級錄製任何應用程式的聲音 — Zoom、YouTube、Podcast — 看著逐字稿逐字浮現，翻譯同步顯示在旁。',
-        f_live_p1: '任選一個應用程式錄音',
+        f_live_p: '錄製單一或多個應用程式的聲音 — Zoom、YouTube、Podcast — 或全部系統音訊搭配麥克風，看著逐字稿逐字浮現，翻譯同步顯示在旁。',
+        f_live_p1: '支援單選、多選應用程式或全部系統音訊',
         f_live_p2: '逐字即時輸出',
         f_live_p3: '邊聽邊翻譯',
         f_file_h: '檔案<br /><em>轉錄</em>',
         f_file_p: '拖放任何音訊或影片檔案，WhisperASR 會邊轉錄邊顯示進度與預估剩餘時間。支援 MP3、M4A、MP4、MOV 等格式。',
         f_bi_h: '雙語<br /><em>對照</em>',
-        f_bi_p: '每個段落同時顯示原文與青色的譯文，完成後可將逐字稿匯出成文字檔。',
+        f_bi_p: '每個段落同時顯示原文與青色的譯文，並支援本機語者分離、已知聲紋辨識與預設語者設定。',
         f_min_h: '一鍵生成<br /><em>會議記錄</em>',
         f_min_p: '在逐字稿工具列選一個提示範本，WhisperASR 就把整份逐字稿整理成結構化會議記錄 — 摘要、決議、待辦事項 — 以乾淨的 HTML 呈現。可帶格式複製到郵件、Word 或 Google 文件，也可匯出成檔案。',
         f_min_p1: '為不同會議自訂提示範本',

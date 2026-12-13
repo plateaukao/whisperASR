@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(DiarizationService.useOfflineKey) private var diarizationUseOffline = false
     @AppStorage(DiarizationService.useNemotronKey) private var diarizationUseNemotron = false
     @AppStorage(DiarizationService.useSpeakerKitKey) private var diarizationUseSpeakerKit = false
+    @AppStorage(SpeakerLibrary.defaultSpeakerIDKey) private var defaultSpeakerID = ""
     @State private var offlineDiarizationModels = OfflineDiarizationModels.shared
     /// The voice library has no observable store, so the list is snapshotted when
     /// Settings opens and kept in step as the user deletes from it.
@@ -296,12 +297,31 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
+                    Picker("Default Speaker", selection: $defaultSpeakerID) {
+                        Text("None").tag("")
+                        ForEach(knownSpeakers) { speaker in
+                            Text(speaker.name).tag(speaker.id.uuidString)
+                        }
+                    }
+                    Text("Pre-selected when you start speaker diarization — useful for your own voice if you join every meeting.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
                     ForEach(knownSpeakers) { speaker in
                         HStack(spacing: 10) {
                             Circle()
                                 .fill(Color(nsColor: NSColor(hexString: speaker.colorHex) ?? .systemGray))
                                 .frame(width: 10, height: 10)
                             Text(speaker.name)
+                            if defaultSpeakerID == speaker.id.uuidString {
+                                Text("Default")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.secondary.opacity(0.15))
+                                    .clipShape(Capsule())
+                            }
                             Spacer()
                             Text("\(speaker.recordingCount) recording\(speaker.recordingCount == 1 ? "" : "s")")
                                 .font(.caption)
@@ -309,6 +329,9 @@ struct SettingsView: View {
                             Button {
                                 SpeakerLibrary.deleteSpeaker(id: speaker.id)
                                 knownSpeakers = SpeakerLibrary.speakers
+                                if defaultSpeakerID == speaker.id.uuidString {
+                                    defaultSpeakerID = ""
+                                }
                             } label: {
                                 Image(systemName: "trash")
                             }
@@ -476,6 +499,10 @@ struct SettingsView: View {
         }
         .onAppear {
             knownSpeakers = SpeakerLibrary.speakers
+            if !defaultSpeakerID.isEmpty,
+               !knownSpeakers.contains(where: { $0.id.uuidString == defaultSpeakerID }) {
+                defaultSpeakerID = ""
+            }
             if diarizationUseOffline && !diarizationUseSpeakerKit && !diarizationUseNemotron && !diarizationUseRemote {
                 prepareOfflineDiarization()
             }

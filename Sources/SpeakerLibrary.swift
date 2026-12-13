@@ -136,10 +136,34 @@ enum SpeakerLibrary {
         return updated
     }
 
+    // MARK: - Default speaker
+
+    static let defaultSpeakerIDKey = "defaultSpeakerID"
+
+    /// The speaker pre-selected in the pre-diarization participant picker
+    /// (typically the user themselves), or nil if none is set or it was deleted.
+    static func defaultSpeakerID(defaults: UserDefaults = .standard) -> UUID? {
+        guard let raw = defaults.string(forKey: defaultSpeakerIDKey),
+              let id = UUID(uuidString: raw),
+              speaker(id: id) != nil else { return nil }
+        return id
+    }
+
+    static func setDefaultSpeakerID(_ id: UUID?, defaults: UserDefaults = .standard) {
+        if let id {
+            defaults.set(id.uuidString, forKey: defaultSpeakerIDKey)
+        } else {
+            defaults.removeObject(forKey: defaultSpeakerIDKey)
+        }
+    }
+
     static func deleteSpeaker(id: UUID) {
         cache.speakers.removeAll { $0.id == id }
         cache.samples.removeAll { $0.speakerID == id }
         try? FileManager.default.removeItem(at: samplesDirectory(for: id))
+        if UserDefaults.standard.string(forKey: defaultSpeakerIDKey) == id.uuidString {
+            UserDefaults.standard.removeObject(forKey: defaultSpeakerIDKey)
+        }
         persist()
     }
 
@@ -189,20 +213,24 @@ enum SpeakerLibrary {
         if changed { persist() }
     }
 
-    /// The voices to hand a diarization provider. One sample per speaker (the
-    /// most recent), since providers only need a single reference per voice.
+    /// The voices to hand a diarization provider. Returns all available verified
+    /// single-speaker samples per person (falling back to older samples if none
+    /// are verified yet), so matching can compare against multiple sessions.
     static func knownSpeakerSamples(for speakerIDs: [UUID]? = nil) -> [KnownSpeakerSample] {
         let profiles = speakerIDs.map { ids in ids.compactMap { speaker(id: $0) } } ?? speakers
-        return profiles.compactMap { profile in
+        return profiles.flatMap { profile -> [KnownSpeakerSample] in
             let available = samples(for: profile.id).filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }
-            guard let sample = available.first(where: { $0.isSingleSpeaker == true }) ?? available.first else { return nil }
-            return KnownSpeakerSample(
-                speakerID: profile.id,
-                sampleID: sample.id,
-                name: profile.name,
-                fileURL: sample.fileURL,
-                embedding: sample.embedding
-            )
+            let verified = available.filter { $0.isSingleSpeaker == true }
+            let chosen = verified.isEmpty ? available : verified
+            return chosen.map { sample in
+                KnownSpeakerSample(
+                    speakerID: profile.id,
+                    sampleID: sample.id,
+                    name: profile.name,
+                    fileURL: sample.fileURL,
+                    embedding: sample.embedding
+                )
+            }
         }
     }
 }

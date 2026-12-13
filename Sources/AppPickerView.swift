@@ -7,6 +7,8 @@ struct AppPickerView: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.openWindow) var openWindow
     @State private var searchText = ""
+    @State private var isMultiSelectMode = false
+    @State private var suppressNextTap = false
     @State private var modelManager = ModelManager.shared
     @AppStorage("liveTranslationPref") private var liveTranslationPref = false
 
@@ -37,7 +39,9 @@ struct AppPickerView: View {
             if !newValue { appState.enableLiveTranslation = false }
         }
         .onChange(of: recorder.state) { _, state in
-            if state == .recording {
+            if state == .ready && recorder.selectedApps.count > 1 {
+                isMultiSelectMode = true
+            } else if state == .recording {
                 openWindow(id: "recording")
                 dismiss()
             }
@@ -45,6 +49,8 @@ struct AppPickerView: View {
         .onAppear {
             if recorder.state == .idle {
                 recorder.loadAvailableApps()
+            } else if recorder.selectedApps.count > 1 {
+                isMultiSelectMode = true
             }
             appState.enableLiveTranslation = liveTranslationPref
             modelManager.refresh()
@@ -79,7 +85,7 @@ struct AppPickerView: View {
 
             Picker("Audio source", selection: $recorder.recordingSource) {
                 Text("All System Audio").tag(RecordingSource.system)
-                Text("Specific App").tag(RecordingSource.application)
+                Text("Specific Apps").tag(RecordingSource.application)
             }
             .pickerStyle(.segmented)
             .padding(12)
@@ -106,19 +112,47 @@ struct AppPickerView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 4)
 
-                List(filteredApps, id: \.bundleIdentifier, selection: Binding(
-                    get: { recorder.selectedApp?.bundleIdentifier },
-                    set: { id in
-                        recorder.selectedApp = recorder.availableApps.first { $0.bundleIdentifier == id }
+                if isMultiSelectMode {
+                    HStack {
+                        Text("\(recorder.selectedApps.count) selected")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Single Select") {
+                            isMultiSelectMode = false
+                            if let first = recorder.selectedApps.first {
+                                recorder.selectedApps = [first]
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
                     }
-                )) { app in
-                    HStack(spacing: 10) {
-                        appIcon(for: app)
-                            .frame(width: 24, height: 24)
-                        Text(app.applicationName)
-                            .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 4)
+                } else {
+                    HStack {
+                        Text("Long-click or ⌘-click to select multiple")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Spacer()
+                        Button("Multi-Select") {
+                            isMultiSelectMode = true
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
                     }
-                    .tag(app.bundleIdentifier)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 4)
+                }
+
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(filteredApps, id: \.bundleIdentifier) { app in
+                            appRow(for: app)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
                 }
             } else {
                 VStack(spacing: 12) {
@@ -156,15 +190,6 @@ struct AppPickerView: View {
             .toggleStyle(.checkbox)
             .padding(.horizontal, 12)
             .padding(.top, 8)
-
-            if recorder.includeMicrophone {
-                Toggle("Reduce speaker echo", isOn: $recorder.reduceSpeakerEcho)
-                    .toggleStyle(.checkbox)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .help("Uses macOS voice processing to reduce speaker sound picked up by the microphone. May slightly lower other audio; turn off for unprocessed microphone audio.")
-            }
 
             if appState.enableLiveTranscription {
                 HStack(spacing: 6) {
@@ -250,6 +275,89 @@ struct AppPickerView: View {
     }
 
     // MARK: - Helpers
+
+    @ViewBuilder
+    private func appRow(for app: SCRunningApplication) -> some View {
+        let isSelected = recorder.selectedApps.contains { $0.bundleIdentifier == app.bundleIdentifier }
+        let selectionBlue = Color(nsColor: .systemBlue)
+        Button {
+            if suppressNextTap {
+                suppressNextTap = false
+                return
+            }
+            handleTap(app)
+        } label: {
+            HStack(spacing: 10) {
+                if isMultiSelectMode {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(isSelected ? selectionBlue : .secondary)
+                        .font(.body)
+                }
+                appIcon(for: app)
+                    .frame(width: 24, height: 24)
+                Text(app.applicationName)
+                    .lineLimit(1)
+                    .foregroundStyle(!isMultiSelectMode && isSelected ? .white : .primary)
+                Spacer()
+                if !isMultiSelectMode && isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(
+                        isSelected
+                            ? (isMultiSelectMode ? selectionBlue.opacity(0.18) : selectionBlue)
+                            : Color.clear
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4)
+                .onEnded { _ in
+                    suppressNextTap = true
+                    handleLongPress(app)
+                }
+        )
+        .onHover { hovering in
+            if !hovering { suppressNextTap = false }
+        }
+    }
+
+    private func handleLongPress(_ app: SCRunningApplication) {
+        if !isMultiSelectMode {
+            isMultiSelectMode = true
+            if !recorder.selectedApps.contains(where: { $0.bundleIdentifier == app.bundleIdentifier }) {
+                recorder.selectedApps.append(app)
+            }
+        } else {
+            toggleSelection(app)
+        }
+    }
+
+    private func handleTap(_ app: SCRunningApplication) {
+        if isMultiSelectMode || NSEvent.modifierFlags.contains(.command) {
+            isMultiSelectMode = true
+            toggleSelection(app)
+        } else {
+            recorder.selectedApps = [app]
+        }
+    }
+
+    private func toggleSelection(_ app: SCRunningApplication) {
+        if let idx = recorder.selectedApps.firstIndex(where: { $0.bundleIdentifier == app.bundleIdentifier }) {
+            recorder.selectedApps.remove(at: idx)
+        } else {
+            recorder.selectedApps.append(app)
+        }
+    }
 
     private var filteredApps: [SCRunningApplication] {
         guard !searchText.isEmpty else { return sortedApps }

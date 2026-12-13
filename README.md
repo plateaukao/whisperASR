@@ -139,7 +139,7 @@ xattr -cr /path/to/WhisperASR.app
 ## Usage
 
 1. **Add files** — drag audio/video files onto the sidebar, or click the **+** button
-2. **Record audio** — click the record button and choose All System Audio or Specific App. Enable Microphone to include your voice and Reduce speaker echo when using speakers. The source, app, and microphone options are remembered. Microphone speech continues recording during system-audio silence; all-system mode includes other apps and notifications, excluding WhisperASR’s own playback. Echo reduction uses macOS voice processing and may slightly lower other playback audio; turn it off for an unprocessed microphone. Recently used apps are listed first in Specific App mode
+2. **Record audio** — click the record button and choose All System Audio or Specific Apps (long-click an app to select multiple apps). Enable Microphone to include your voice. The source, selected apps, and microphone options are remembered. Microphone speech continues recording during system-audio silence; all-system mode includes other apps and notifications, excluding WhisperASR’s own playback. Recently used apps are listed first in Specific Apps mode
 3. **Live transcription & translation** — enable live transcription in the recording dialog to see text as you record; set a target language in Settings to see inline translations below each segment
 4. **Wait for transcription** — files are queued and transcribed one at a time with progress and ETA
 5. **Review** — click a completed item to see the transcript with timestamps

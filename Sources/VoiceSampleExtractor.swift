@@ -8,11 +8,12 @@ import Foundation
 @MainActor
 enum VoiceSampleExtractor {
 
-    /// Enrollment clips are 2–5 s: shorter carries too little voice to embed,
-    /// longer tends to swallow another speaker or silence. 3 s is the sweet spot.
-    private static let idealDuration: Double = 3.0
+    /// Enrollment clips are 2–8 s: shorter carries too little voice to embed
+    /// reliably across sessions (and gets heavily padded in 10 s Pyannote
+    /// windows); 5 s of clean single-speaker speech gives a much stronger reference.
+    private static let idealDuration: Double = 5.0
     private static let minDuration: Double = 2.0
-    private static let maxClipDuration: Double = 5.0
+    private static let maxClipDuration: Double = 8.0
     /// Samples kept per speaker; the oldest are pruned beyond this.
     private static let maxSamplesPerSpeaker = 3
 

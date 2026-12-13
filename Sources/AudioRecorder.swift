@@ -25,10 +25,14 @@ enum RecordingSource: String, CaseIterable {
 class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     var state: RecordingState = .idle
     var availableApps: [SCRunningApplication] = []
-    var selectedApp: SCRunningApplication? {
+    var selectedApps: [SCRunningApplication] = [] {
         didSet {
-            if let selectedApp {
-                UserDefaults.standard.set(selectedApp.bundleIdentifier, forKey: "recordingAppBundleID")
+            let ids = selectedApps.map(\.bundleIdentifier)
+            UserDefaults.standard.set(ids, forKey: "recordingAppBundleIDs")
+            if let first = ids.first {
+                UserDefaults.standard.set(first, forKey: "recordingAppBundleID")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "recordingAppBundleID")
             }
         }
     }
@@ -40,9 +44,6 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     var meetingEnded = false
     var includeMicrophone = UserDefaults.standard.object(forKey: "recordingIncludeMicrophone") as? Bool ?? true {
         didSet { UserDefaults.standard.set(includeMicrophone, forKey: "recordingIncludeMicrophone") }
-    }
-    var reduceSpeakerEcho = UserDefaults.standard.object(forKey: "recordingReduceSpeakerEcho") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(reduceSpeakerEcho, forKey: "recordingReduceSpeakerEcho") }
     }
     private(set) var recordingSourceName = ""
     private(set) var microphoneStatus = ""
@@ -64,7 +65,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     // Stream watchdog: detect stalled audio delivery and restart
     private var lastAudioBufferTime = OSAllocatedUnfairLock(initialState: Date())
     private var audioWatchdogTimer: Timer?
-    private var recordingApp: SCRunningApplication?
+    private var recordingApps: [SCRunningApplication] = []
     private var isRestartingStream = false
     /// How long without audio before we consider the stream stalled (seconds).
     private static let audioStallThreshold: TimeInterval = 15
@@ -247,8 +248,16 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 
                 await MainActor.run {
                     self.availableApps = apps
-                    let savedID = UserDefaults.standard.string(forKey: "recordingAppBundleID")
-                    self.selectedApp = apps.first { $0.bundleIdentifier == savedID }
+                    let savedIDs: [String]
+                    if let multi = UserDefaults.standard.stringArray(forKey: "recordingAppBundleIDs"), !multi.isEmpty {
+                        savedIDs = multi
+                    } else if let single = UserDefaults.standard.string(forKey: "recordingAppBundleID") {
+                        savedIDs = [single]
+                    } else {
+                        savedIDs = []
+                    }
+                    let savedSet = Set(savedIDs)
+                    self.selectedApps = apps.filter { savedSet.contains($0.bundleIdentifier) }
                     self.state = .ready
                 }
             } catch {
@@ -282,18 +291,18 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     var canStartRecording: Bool {
-        state == .ready && (recordingSource == .system || selectedApp != nil)
+        state == .ready && (recordingSource == .system || !selectedApps.isEmpty)
     }
 
     func startRecording() {
         guard canStartRecording else { return }
-        startRecording(app: recordingSource == .system ? nil : selectedApp)
+        startRecording(apps: recordingSource == .system ? [] : selectedApps)
     }
 
-    private func makeStream(display: SCDisplay, app: SCRunningApplication?) throws -> SCStream {
+    private func makeStream(display: SCDisplay, apps: [SCRunningApplication]) throws -> SCStream {
         let filter: SCContentFilter
-        if let app {
-            filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        if !apps.isEmpty {
+            filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
         } else {
             filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
         }
@@ -319,14 +328,26 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func startRecording(app: SCRunningApplication?) {
+        startRecording(apps: app.map { [$0] } ?? [])
+    }
+
+    private static func sourceDisplayName(for apps: [SCRunningApplication]) -> String {
+        switch apps.count {
+        case 0: return "All System Audio"
+        case 1: return apps[0].applicationName
+        case 2: return "\(apps[0].applicationName), \(apps[1].applicationName)"
+        default: return "\(apps[0].applicationName), \(apps[1].applicationName) +\(apps.count - 2)"
+        }
+    }
+
+    func startRecording(apps: [SCRunningApplication]) {
         guard state == .ready else { return }
         state = .starting
         error = nil
         meetingEnded = false
         let captureMicrophone = includeMicrophone
-        let echoReduction = reduceSpeakerEcho
         let sessionID = UUID()
-        recordingSourceName = app?.applicationName ?? "All System Audio"
+        recordingSourceName = Self.sourceDisplayName(for: apps)
         microphoneStatus = captureMicrophone ? "Microphone" : "Microphone off"
 
         Task { @MainActor in
@@ -343,10 +364,9 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                     guard granted else {
                         throw Self.captureError("Microphone access is denied. Allow WhisperASR in System Settings > Privacy & Security > Microphone, or turn off Microphone.")
                     }
-                    try startMicrophoneCapture(sessionID: sessionID, reduceEcho: echoReduction)
-                    microphoneStatus = echoReduction ? "Microphone · Echo reduction on" : "Microphone · Echo reduction off"
+                    try startMicrophoneCapture(sessionID: sessionID)
                 }
-                let newStream = try makeStream(display: display, app: app)
+                let newStream = try makeStream(display: display, apps: apps)
                 let fileURL = makeOutputURL(appName: recordingSourceName)
                 let writer = try AVAssetWriter(outputURL: fileURL, fileType: .m4a)
                 outputURL = fileURL
@@ -374,7 +394,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.writeFailureReported = false
                 }
                 recordingStartTime = Date()
-                recordingApp = app
+                recordingApps = apps
                 stream = newStream
                 activeStreamID.withLock { $0 = ObjectIdentifier(newStream) }
                 try await newStream.startCapture()
@@ -388,14 +408,14 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                     timer.resume()
                 }
                 customRecordingName = nil
-                if let app { saveRecentApp(bundleID: app.bundleIdentifier) }
+                for app in apps.reversed() { saveRecentApp(bundleID: app.bundleIdentifier) }
                 state = .recording
                 recordingDuration = 0
                 timer = Self.commonModeTimer(interval: 1.0) { [weak self] in
                     guard let self, let start = self.recordingStartTime else { return }
                     self.recordingDuration = Date().timeIntervalSince(start)
                 }
-                if let app { startMeetingMonitor(app: app) }
+                if apps.count == 1, let app = apps.first { startMeetingMonitor(app: app) }
                 startAudioWatchdog()
             } catch {
                 activeStreamID.withLock { $0 = nil }
@@ -410,7 +430,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
                 if let url = outputURL { try? FileManager.default.removeItem(at: url) }
                 outputURL = nil
-                recordingApp = nil
+                recordingApps = []
                 self.error = "Failed to start recording: \(error.localizedDescription)"
                 state = .ready
             }
@@ -450,7 +470,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             self.assetWriterInput = nil
         }
         clearPCMBuffer()
-        recordingApp = nil
+        recordingApps = []
         outputURL = nil
         return url
     }
@@ -477,7 +497,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             if let url = outputURL { try? FileManager.default.removeItem(at: url) }
             outputURL = nil
             clearPCMBuffer()
-            recordingApp = nil
+            recordingApps = []
             state = .ready
             recordingDuration = 0
         }
@@ -485,19 +505,9 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // MARK: - Microphone Capture
 
-    private func startMicrophoneCapture(sessionID: UUID, reduceEcho: Bool) throws {
+    private func startMicrophoneCapture(sessionID: UUID) throws {
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
-        if reduceEcho {
-            do {
-                try inputNode.setVoiceProcessingEnabled(true)
-                inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(
-                    enableAdvancedDucking: false, duckingLevel: .min)
-            } catch {
-                throw Self.captureError("Speaker echo reduction is unavailable: \(error.localizedDescription). Try turning off Reduce speaker echo.")
-            }
-        }
-        // Query AFTER enabling voice processing, which can change the format.
         let hwFormat = inputNode.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
               let converter = AVAudioConverter(from: hwFormat, to: Self.pcmSourceFormat) else {
@@ -539,7 +549,7 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self, let engine, self.audioEngine === engine, self.state == .recording else { return }
             self.stopMicrophoneCapture()
             do {
-                try self.startMicrophoneCapture(sessionID: sessionID, reduceEcho: reduceEcho)
+                try self.startMicrophoneCapture(sessionID: sessionID)
                 self.error = nil
             } catch {
                 self.microphoneStatus = "Microphone unavailable"
@@ -678,7 +688,15 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 guard state == .recording, audioQueue.sync(execute: { captureSessionID == sessionID }),
                       let display = content.displays.first else { return }
-                let newStream = try makeStream(display: display, app: recordingApp)
+                let refreshedApps: [SCRunningApplication]
+                if recordingApps.isEmpty {
+                    refreshedApps = []
+                } else {
+                    let targetIDs = Set(recordingApps.map(\.bundleIdentifier))
+                    let live = content.applications.filter { targetIDs.contains($0.bundleIdentifier) }
+                    refreshedApps = live.isEmpty ? recordingApps : live
+                }
+                let newStream = try makeStream(display: display, apps: refreshedApps)
                 self.stream = newStream
                 activeStreamID.withLock { $0 = ObjectIdentifier(newStream) }
                 try await newStream.startCapture()
