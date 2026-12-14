@@ -136,6 +136,14 @@ If macOS blocks the app with a "cannot be opened" warning (because it is not sig
 xattr -cr /path/to/WhisperASR.app
 ```
 
+### 5. Signed and notarized release (maintainers)
+
+Run `bash Scripts/release.sh --check` to verify access to Apple's notary service, then `bash Scripts/release.sh` to build and sign the app, notarize it, staple the ticket, and produce `WhisperASR.zip`. The script replaces the previous ZIP only after verification. Publishing to GitHub is a separate step.
+
+For a team API key, export `ASC_KEY_ID` and `ASC_ISSUER_ID` or set them in the local, ignored `Scripts/.release.env` Bash file. The key stays at `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8` unless you specify `ASC_KEY_PATH`. Keep private keys outside the repository.
+
+Set `NOTARY_PROFILE` to explicitly use a Keychain profile instead. Without API key settings the default profile is `notarytool`. If Command Line Tools are selected and multiple Xcode installations exist, set `DEVELOPER_DIR` to the desired Xcode's `Contents/Developer` directory.
+
 ## Usage
 
 1. **Add files** — drag audio/video files onto the sidebar, or click the **+** button

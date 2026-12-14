@@ -23,3 +23,7 @@ Frameworks/headers/
 venv/
 __pycache__/
 *.pyc
+
+# Local release configuration and signing keys
+/Scripts/.release.env
+*.p8
