@@ -143,7 +143,21 @@ class TranscriptionItem: Identifiable {
     /// (e.g. "meeting.txt"), tracked so speaker updates, renames, and folder
     /// migrations update the exact file without leaving duplicates behind.
     var exportedTextFileName: String?
+    /// Generated meeting minutes HTML fragment (body content only), persisted
+    /// so reopening a transcript shows its saved minutes without regenerating.
+    var minutesHTMLFragment: String?
+    /// Name of the prompt template used to generate `minutesHTMLFragment`.
+    var minutesPromptName: String?
+    /// Filename of the auto-saved meeting minutes HTML in the export folder
+    /// (e.g. "meeting.html"), tracked so regenerations, renames, and folder
+    /// migrations update the exact file without leaving duplicates behind.
+    var exportedMinutesFileName: String?
     let dateAdded: Date
+
+    var hasSavedMinutes: Bool {
+        guard let html = minutesHTMLFragment else { return false }
+        return !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     init(fileURL: URL) {
         self.id = UUID()
@@ -156,7 +170,10 @@ class TranscriptionItem: Identifiable {
     init(id: UUID, fileName: String, fileURL: URL, dateAdded: Date,
          status: TranscriptionStatus, segments: [TranscriptionSegment], fullText: String,
          translatedSegments: [String] = [], translationLanguage: String? = nil,
-         exportedTextFileName: String? = nil) {
+         exportedTextFileName: String? = nil,
+         minutesHTMLFragment: String? = nil,
+         minutesPromptName: String? = nil,
+         exportedMinutesFileName: String? = nil) {
         self.id = id
         self.fileName = fileName
         self.fileURL = fileURL
@@ -167,5 +184,8 @@ class TranscriptionItem: Identifiable {
         self.translatedSegments = translatedSegments
         self.translationLanguage = translationLanguage
         self.exportedTextFileName = exportedTextFileName
+        self.minutesHTMLFragment = minutesHTMLFragment
+        self.minutesPromptName = minutesPromptName
+        self.exportedMinutesFileName = exportedMinutesFileName
     }
 }

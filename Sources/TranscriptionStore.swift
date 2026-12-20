@@ -18,6 +18,9 @@ enum TranscriptionStore {
         let translatedSegments: [String]?
         let translationLanguage: String?
         let exportedTextFileName: String?
+        let minutesHTMLFragment: String?
+        let minutesPromptName: String?
+        let exportedMinutesFileName: String?
     }
 
     struct MigrationResult {
@@ -113,7 +116,16 @@ enum TranscriptionStore {
         if item.status == .completed {
             syncExportedText(for: item, in: exportDirectory)
         }
+        if item.hasSavedMinutes {
+            syncExportedMinutesHTML(for: item, in: exportDirectory)
+        }
         saveMetadata(item)
+    }
+
+    static func exportedMinutesURL(for item: TranscriptionItem) -> URL? {
+        guard let name = item.exportedMinutesFileName else { return nil }
+        let url = exportDirectory.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     private static func saveMetadata(_ item: TranscriptionItem) {
@@ -145,7 +157,10 @@ enum TranscriptionStore {
             errorMessage: errorMessage,
             translatedSegments: item.translatedSegments.isEmpty ? nil : item.translatedSegments,
             translationLanguage: item.translationLanguage,
-            exportedTextFileName: item.exportedTextFileName
+            exportedTextFileName: item.exportedTextFileName,
+            minutesHTMLFragment: item.hasSavedMinutes ? item.minutesHTMLFragment : nil,
+            minutesPromptName: item.hasSavedMinutes ? item.minutesPromptName : nil,
+            exportedMinutesFileName: item.exportedMinutesFileName
         )
 
         let encoder = JSONEncoder()
@@ -165,10 +180,14 @@ enum TranscriptionStore {
         return cleaned.isEmpty ? fallbackID.uuidString : cleaned
     }
 
-    private static func matchesBaseName(_ fileName: String, baseName: String) -> Bool {
-        if fileName == "\(baseName).txt" { return true }
+    private static func matchesBaseName(
+        _ fileName: String,
+        baseName: String,
+        fileExtension: String = "txt"
+    ) -> Bool {
+        if fileName == "\(baseName).\(fileExtension)" { return true }
         let prefix = "\(baseName) ("
-        let suffix = ").txt"
+        let suffix = ").\(fileExtension)"
         guard fileName.hasPrefix(prefix), fileName.hasSuffix(suffix) else { return false }
         let start = fileName.index(fileName.startIndex, offsetBy: prefix.count)
         let end = fileName.index(fileName.endIndex, offsetBy: -suffix.count)
@@ -178,18 +197,19 @@ enum TranscriptionStore {
 
     private static func uniqueExportFileName(
         baseName: String,
+        fileExtension: String = "txt",
         in directory: URL,
         ignoring existingFileName: String? = nil
     ) -> String {
         let fm = FileManager.default
-        let firstCandidate = "\(baseName).txt"
+        let firstCandidate = "\(baseName).\(fileExtension)"
         if firstCandidate == existingFileName
             || !fm.fileExists(atPath: directory.appendingPathComponent(firstCandidate).path) {
             return firstCandidate
         }
         var counter = 2
         while true {
-            let candidate = "\(baseName) (\(counter)).txt"
+            let candidate = "\(baseName) (\(counter)).\(fileExtension)"
             if candidate == existingFileName
                 || !fm.fileExists(atPath: directory.appendingPathComponent(candidate).path) {
                 return candidate
@@ -240,6 +260,60 @@ enum TranscriptionStore {
         return true
     }
 
+    /// Writes (or updates) the meeting minutes `.html` file for an item in
+    /// `directory`. Reuses `item.exportedMinutesFileName` when the item's name
+    /// hasn't changed so regenerations overwrite in place; renames cleanly if
+    /// the recording was renamed.
+    @discardableResult
+    static func syncExportedMinutesHTML(for item: TranscriptionItem, in directory: URL) -> Bool {
+        guard let fragment = item.minutesHTMLFragment,
+              !fragment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            print("[TranscriptionStore] Couldn't create export directory \(directory.path): \(error)")
+            return false
+        }
+
+        let baseName = sanitizeExportBaseName(item.fileName, fallbackID: item.id)
+        let previousName = item.exportedMinutesFileName
+        let targetName: String
+        if let previousName, matchesBaseName(previousName, baseName: baseName, fileExtension: "html") {
+            targetName = previousName
+        } else {
+            targetName = uniqueExportFileName(
+                baseName: baseName,
+                fileExtension: "html",
+                in: directory,
+                ignoring: previousName
+            )
+        }
+
+        let targetURL = directory.appendingPathComponent(targetName)
+        let html = MinutesGenerator.wrapHTML(
+            fragment: fragment,
+            title: item.fileName.isEmpty ? "Meeting Minutes" : item.fileName
+        )
+        do {
+            try html.write(to: targetURL, atomically: true, encoding: .utf8)
+        } catch {
+            print("[TranscriptionStore] Couldn't write exported minutes \(targetURL.path): \(error)")
+            return false
+        }
+
+        if let previousName, previousName != targetName {
+            let oldURL = directory.appendingPathComponent(previousName)
+            if fm.fileExists(atPath: oldURL.path) {
+                try? fm.removeItem(at: oldURL)
+            }
+        }
+        item.exportedMinutesFileName = targetName
+        return true
+    }
+
     /// Moves existing `.txt` exports from `oldDirectory` to `newDirectory` (and
     /// generates `.txt` files for any completed items that hadn't been exported
     /// yet), updating each item's stored metadata.
@@ -269,6 +343,7 @@ enum TranscriptionStore {
         var failed = 0
         var firstError: String?
         var usedTargetNames = Set<String>()
+        var usedHTMLTargetNames = Set<String>()
 
         for item in items where item.status == .completed {
             let baseName = sanitizeExportBaseName(item.fileName, fallbackID: item.id)
@@ -312,6 +387,14 @@ enum TranscriptionStore {
                             try? fm.removeItem(at: oldURL)
                         }
                         item.exportedTextFileName = targetName
+                        if item.hasSavedMinutes {
+                            try migrateMinutesHTML(
+                                for: item,
+                                from: oldDirectory,
+                                to: newDirectory,
+                                usedTargetNames: &usedHTMLTargetNames
+                            )
+                        }
                         saveMetadata(item)
                         skipped += 1
                         continue
@@ -323,16 +406,40 @@ enum TranscriptionStore {
                         try? fm.removeItem(at: oldURL)
                     }
                     item.exportedTextFileName = targetName
+                    if item.hasSavedMinutes {
+                        try migrateMinutesHTML(
+                            for: item,
+                            from: oldDirectory,
+                            to: newDirectory,
+                            usedTargetNames: &usedHTMLTargetNames
+                        )
+                    }
                     saveMetadata(item)
                     migrated += 1
                 } else if let oldURL, hasOldFile {
                     try fm.moveItem(at: oldURL, to: destURL)
                     item.exportedTextFileName = targetName
+                    if item.hasSavedMinutes {
+                        try migrateMinutesHTML(
+                            for: item,
+                            from: oldDirectory,
+                            to: newDirectory,
+                            usedTargetNames: &usedHTMLTargetNames
+                        )
+                    }
                     saveMetadata(item)
                     migrated += 1
                 } else {
                     try sourceData.write(to: destURL, options: .atomic)
                     item.exportedTextFileName = targetName
+                    if item.hasSavedMinutes {
+                        try migrateMinutesHTML(
+                            for: item,
+                            from: oldDirectory,
+                            to: newDirectory,
+                            usedTargetNames: &usedHTMLTargetNames
+                        )
+                    }
                     saveMetadata(item)
                     migrated += 1
                 }
@@ -348,6 +455,68 @@ enum TranscriptionStore {
             failedCount: failed,
             firstError: firstError
         )
+    }
+
+    private static func migrateMinutesHTML(
+        for item: TranscriptionItem,
+        from oldDirectory: URL,
+        to newDirectory: URL,
+        usedTargetNames: inout Set<String>
+    ) throws {
+        guard let fragment = item.minutesHTMLFragment,
+              !fragment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        let fm = FileManager.default
+        let baseName = sanitizeExportBaseName(item.fileName, fallbackID: item.id)
+        let preferredBase: String
+        if let oldName = item.exportedMinutesFileName,
+           matchesBaseName(oldName, baseName: baseName, fileExtension: "html") {
+            preferredBase = (oldName as NSString).deletingPathExtension
+        } else {
+            preferredBase = baseName
+        }
+
+        var targetName = "\(preferredBase).html"
+        if usedTargetNames.contains(targetName) {
+            var counter = 2
+            while usedTargetNames.contains("\(preferredBase) (\(counter)).html") {
+                counter += 1
+            }
+            targetName = "\(preferredBase) (\(counter)).html"
+        }
+        usedTargetNames.insert(targetName)
+
+        let destURL = newDirectory.appendingPathComponent(targetName)
+        let oldURL: URL? = item.exportedMinutesFileName.map { oldDirectory.appendingPathComponent($0) }
+        let hasOldFile = oldURL.map { fm.fileExists(atPath: $0.path) } ?? false
+
+        let sourceData: Data
+        if let oldURL, hasOldFile {
+            sourceData = try Data(contentsOf: oldURL)
+        } else {
+            let html = MinutesGenerator.wrapHTML(
+                fragment: fragment,
+                title: item.fileName.isEmpty ? "Meeting Minutes" : item.fileName
+            )
+            sourceData = Data(html.utf8)
+        }
+
+        if fm.fileExists(atPath: destURL.path) {
+            let existingData = try Data(contentsOf: destURL)
+            if SHA256.hash(data: sourceData) != SHA256.hash(data: existingData) {
+                try sourceData.write(to: destURL, options: .atomic)
+            }
+            if let oldURL, hasOldFile {
+                try? fm.removeItem(at: oldURL)
+            }
+        } else if let oldURL, hasOldFile {
+            try fm.moveItem(at: oldURL, to: destURL)
+        } else {
+            try sourceData.write(to: destURL, options: .atomic)
+        }
+
+        item.exportedMinutesFileName = targetName
     }
 
     // MARK: - Load
@@ -383,7 +552,10 @@ enum TranscriptionStore {
                     fullText: stored.fullText,
                     translatedSegments: stored.translatedSegments ?? [],
                     translationLanguage: stored.translationLanguage,
-                    exportedTextFileName: stored.exportedTextFileName
+                    exportedTextFileName: stored.exportedTextFileName,
+                    minutesHTMLFragment: stored.minutesHTMLFragment,
+                    minutesPromptName: stored.minutesPromptName,
+                    exportedMinutesFileName: stored.exportedMinutesFileName
                 )
                 item.diarizationSourceSegments = stored.diarizationSourceSegments
                 return item

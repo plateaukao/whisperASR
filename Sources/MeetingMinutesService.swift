@@ -389,6 +389,9 @@ final class MinutesGenerator {
                     guard let self, self.generation == token else { return }
                     self.phase = .generating(status)
                 }
+                item.minutesHTMLFragment = fragment
+                item.minutesPromptName = prompt.name
+                TranscriptionStore.save(item)
                 guard let self, self.generation == token else { return }
                 self.htmlFragment = fragment
                 self.phase = .completed
@@ -399,6 +402,22 @@ final class MinutesGenerator {
                 self.phase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Loads previously persisted minutes for `item` into the minutes window
+    /// without cancelling an unrelated background generation that may still be
+    /// saving to another item.
+    func showSavedMinutes(for item: TranscriptionItem) {
+        guard let fragment = item.minutesHTMLFragment,
+              !fragment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        generation = UUID()
+        sourceItemID = item.id
+        itemName = item.fileName
+        promptName = item.minutesPromptName ?? ""
+        htmlFragment = fragment
+        phase = .completed
     }
 
     func cancel() {
@@ -415,7 +434,7 @@ final class MinutesGenerator {
 
     // MARK: HTML shell
 
-    static func wrapHTML(fragment: String, title: String) -> String {
+    nonisolated static func wrapHTML(fragment: String, title: String) -> String {
         let escapedTitle = title
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

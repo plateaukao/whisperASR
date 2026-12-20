@@ -121,29 +121,56 @@ struct DetailView: View {
                             .help(showTimestamps ? "Hide timestamps" : "Show timestamps")
 
                             Menu {
-                                ForEach(minutesPromptStore.prompts) { prompt in
-                                    Button {
-                                        generateMinutes(item, prompt: prompt)
-                                    } label: {
-                                        HStack {
-                                            Text(prompt.name)
-                                            if minutesPromptStore.selectedPromptID == prompt.id {
-                                                Spacer()
-                                                Image(systemName: "checkmark")
+                                if item.hasSavedMinutes || isGeneratingMinutes(for: item) {
+                                    Button("Show Minutes") {
+                                        showMinutes(for: item)
+                                    }
+                                    if let minutesURL = TranscriptionStore.exportedMinutesURL(for: item) {
+                                        Button("Reveal HTML in Finder") {
+                                            NSWorkspace.shared.activateFileViewerSelecting([minutesURL])
+                                        }
+                                    }
+                                    Divider()
+                                    Menu("Regenerate") {
+                                        ForEach(minutesPromptStore.prompts) { prompt in
+                                            Button {
+                                                generateMinutes(item, prompt: prompt)
+                                            } label: {
+                                                HStack {
+                                                    Text(prompt.name)
+                                                    if minutesPromptStore.selectedPromptID == prompt.id {
+                                                        Spacer()
+                                                        Image(systemName: "checkmark")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    ForEach(minutesPromptStore.prompts) { prompt in
+                                        Button {
+                                            generateMinutes(item, prompt: prompt)
+                                        } label: {
+                                            HStack {
+                                                Text(prompt.name)
+                                                if minutesPromptStore.selectedPromptID == prompt.id {
+                                                    Spacer()
+                                                    Image(systemName: "checkmark")
+                                                }
                                             }
                                         }
                                     }
                                 }
                                 Divider()
-                                if hasGeneratedMinutes(for: item) {
-                                    Button("Show Minutes") { openWindow(id: "minutes") }
-                                }
                                 Button("Edit Prompts…") { openSettings() }
                             } label: {
-                                Label("Meeting Minutes", systemImage: "list.bullet.clipboard")
+                                Label(
+                                    "Meeting Minutes",
+                                    systemImage: item.hasSavedMinutes ? "list.bullet.clipboard.fill" : "list.bullet.clipboard"
+                                )
                             }
                             .menuIndicator(.hidden)
-                            .help("Generate meeting minutes with a prompt")
+                            .help(item.hasSavedMinutes ? "View or regenerate meeting minutes" : "Generate meeting minutes with a prompt")
 
                             Menu {
                                 Button("Copy Content") { copyContent(item) }
@@ -219,9 +246,19 @@ struct DetailView: View {
         openWindow(id: "minutes")
     }
 
-    private func hasGeneratedMinutes(for item: TranscriptionItem) -> Bool {
+    private func showMinutes(for item: TranscriptionItem) {
+        if !isGeneratingMinutes(for: item) {
+            MinutesGenerator.shared.showSavedMinutes(for: item)
+        }
+        openWindow(id: "minutes")
+    }
+
+    private func isGeneratingMinutes(for item: TranscriptionItem) -> Bool {
         let generator = MinutesGenerator.shared
-        return generator.sourceItemID == item.id && generator.phase == .completed
+        if case .generating = generator.phase, generator.sourceItemID == item.id {
+            return true
+        }
+        return false
     }
 
     // MARK: - Copy & Export

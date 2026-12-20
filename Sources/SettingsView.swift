@@ -126,7 +126,7 @@ struct SettingsView: View {
                     EmptyView()
                 }
 
-                Text("Completed transcriptions are automatically saved as plain text (.txt) in this folder and updated whenever speaker recognition changes.")
+                Text("Completed transcriptions (.txt) and generated meeting minutes (.html) are automatically saved in this folder and updated whenever speaker recognition or minutes change.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
