@@ -98,6 +98,7 @@ struct SidebarView: View {
                     }
                 } else {
                     Button {
+                        recorder.prepareAppPicker()
                         openWindow(id: "app-picker")
                     } label: {
                         Label("Record", systemImage: "record.circle")

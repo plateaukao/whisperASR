@@ -94,6 +94,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor
     func handleURL(_ url: URL) {
         guard url.scheme == "whisperasr", url.host == "record",
               let openWindow, let audioRecorder else { return }
@@ -144,6 +145,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Otherwise show the app picker
+        audioRecorder.prepareAppPicker()
         openWindow(id: "app-picker")
         bringWindowToFront(title: "Record Audio")
     }
@@ -210,6 +212,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor
     func processPendingURL() {
         if let url = pendingURL {
             pendingURL = nil

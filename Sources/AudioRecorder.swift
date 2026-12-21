@@ -256,49 +256,69 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // MARK: - App List
 
-    func loadAvailableApps() {
+    @ObservationIgnored private var appListTask: Task<Void, Never>?
+
+    @MainActor
+    func cancelAppPicker() {
+        appListTask?.cancel()
+        appListTask = nil
+        state = .idle
+    }
+
+    @MainActor
+    @discardableResult
+    func prepareAppPicker(
+        retry: Bool = false,
+        fetch: @escaping () async throws -> [SCRunningApplication] = AudioRecorder.fetchApps
+    ) -> Task<Void, Never>? {
+        // Record and onAppear can both fire on first open. A reused window
+        // may only get the Record action.
+        guard state == .idle || (retry && (state == .loading || state == .permissionDenied)) else {
+            return nil
+        }
+        appListTask?.cancel()
         state = .loading
         error = nil
-
-        Task {
+        let task = Task { @MainActor [weak self] in
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                let myBundleID = Bundle.main.bundleIdentifier ?? "com.whisperasr"
-                let appsWithWindows = Set(content.windows.map { $0.owningApplication?.bundleIdentifier })
-                let apps = content.applications
-                    .filter {
-                        $0.bundleIdentifier != myBundleID
-                            && !$0.applicationName.isEmpty
-                            && appsWithWindows.contains($0.bundleIdentifier)
-                            && NSRunningApplication(processIdentifier: $0.processID)?.activationPolicy == .regular
-                    }
-                    .sorted { ($0.applicationName) < ($1.applicationName) }
-
-                await MainActor.run {
-                    self.availableApps = apps
-                    let savedIDs: [String]
-                    if let multi = UserDefaults.standard.stringArray(forKey: "recordingAppBundleIDs"), !multi.isEmpty {
-                        savedIDs = multi
-                    } else if let single = UserDefaults.standard.string(forKey: "recordingAppBundleID") {
-                        savedIDs = [single]
-                    } else {
-                        savedIDs = []
-                    }
-                    let savedSet = Set(savedIDs)
-                    self.selectedApps = apps.filter { savedSet.contains($0.bundleIdentifier) }
-                    self.state = .ready
+                let apps = try await fetch()
+                guard let self, !Task.isCancelled, self.state == .loading else { return }
+                self.availableApps = apps
+                let savedIDs: [String]
+                if let multi = UserDefaults.standard.stringArray(forKey: "recordingAppBundleIDs"), !multi.isEmpty {
+                    savedIDs = multi
+                } else if let single = UserDefaults.standard.string(forKey: "recordingAppBundleID") {
+                    savedIDs = [single]
+                } else {
+                    savedIDs = []
                 }
+                let savedSet = Set(savedIDs)
+                self.selectedApps = apps.filter { savedSet.contains($0.bundleIdentifier) }
+                self.state = .ready
             } catch {
-                await MainActor.run {
-                    if (error as NSError).code == -3801 || "\(error)".contains("denied") {
-                        self.state = .permissionDenied
-                    } else {
-                        self.error = error.localizedDescription
-                        self.state = .permissionDenied
-                    }
+                guard let self, !Task.isCancelled, self.state == .loading else { return }
+                if (error as NSError).code != -3801 && !"\(error)".contains("denied") {
+                    self.error = error.localizedDescription
                 }
+                self.state = .permissionDenied
             }
         }
+        appListTask = task
+        return task
+    }
+
+    private static func fetchApps() async throws -> [SCRunningApplication] {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let myBundleID = Bundle.main.bundleIdentifier ?? "com.whisperasr"
+        let appsWithWindows = Set(content.windows.map { $0.owningApplication?.bundleIdentifier })
+        return content.applications
+            .filter {
+                $0.bundleIdentifier != myBundleID
+                    && !$0.applicationName.isEmpty
+                    && appsWithWindows.contains($0.bundleIdentifier)
+                    && NSRunningApplication(processIdentifier: $0.processID)?.activationPolicy == .regular
+            }
+            .sorted { ($0.applicationName) < ($1.applicationName) }
     }
 
     // MARK: - Start Recording

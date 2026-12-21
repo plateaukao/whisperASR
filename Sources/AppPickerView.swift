@@ -6,6 +6,7 @@ struct AppPickerView: View {
     @Environment(AudioRecorder.self) var recorder
     @Environment(\.dismiss) var dismiss
     @Environment(\.openWindow) var openWindow
+    @State private var showRetry = false
     @State private var searchText = ""
     @State private var isMultiSelectMode = false
     @State private var suppressNextTap = false
@@ -47,9 +48,8 @@ struct AppPickerView: View {
             }
         }
         .onAppear {
-            if recorder.state == .idle {
-                recorder.loadAvailableApps()
-            } else if recorder.selectedApps.count > 1 {
+            recorder.prepareAppPicker()
+            if recorder.selectedApps.count > 1 {
                 isMultiSelectMode = true
             }
             appState.enableLiveTranslation = liveTranslationPref
@@ -65,6 +65,25 @@ struct AppPickerView: View {
                 .scaleEffect(1.2)
             Text("Loading applications...")
                 .foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel") {
+                    recorder.cancelAppPicker()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                if showRetry {
+                    Button("Try Again") {
+                        recorder.prepareAppPicker(retry: true)
+                    }
+                }
+            }
+        }
+        .task {
+            showRetry = false
+            do {
+                try await Task.sleep(for: .seconds(5))
+                showRetry = true
+            } catch { return }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -217,7 +236,7 @@ struct AppPickerView: View {
 
             HStack {
                 Button("Cancel") {
-                    recorder.state = .idle
+                    recorder.cancelAppPicker()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -259,14 +278,14 @@ struct AppPickerView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button("Try Again") {
-                    recorder.loadAvailableApps()
+                    recorder.prepareAppPicker(retry: true)
                 }
             }
 
             Spacer()
 
             Button("Cancel") {
-                recorder.state = .idle
+                recorder.cancelAppPicker()
                 dismiss()
             }
             .padding(.bottom, 16)
