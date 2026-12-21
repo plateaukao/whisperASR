@@ -52,7 +52,8 @@ struct AppPickerView: View {
             } else if recorder.selectedApps.count > 1 {
                 isMultiSelectMode = true
             }
-            appState.enableLiveTranslation = liveTranslationPref
+            appState.enableLiveTranslation = appState.liveTranslationOverride ?? liveTranslationPref
+            appState.liveTranslationOverride = nil
             modelManager.refresh()
         }
     }

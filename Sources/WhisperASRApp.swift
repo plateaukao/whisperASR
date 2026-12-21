@@ -143,7 +143,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Otherwise show the app picker
+        // Otherwise show the app picker. When idle it starts a new session and
+        // would reapply the saved translate checkbox, so hand it the URL's choice.
+        if audioRecorder.state == .idle, let translate = queryBool("translate") {
+            appState?.liveTranslationOverride = translate
+        }
         openWindow(id: "app-picker")
         bringWindowToFront(title: "Record Audio")
     }
