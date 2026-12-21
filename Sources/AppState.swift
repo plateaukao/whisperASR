@@ -25,6 +25,9 @@ class AppState {
 
     // Live translation state (per-segment)
     var enableLiveTranslation = false
+    /// A whisperasr:// URL's translate choice, used once by the next picker
+    /// session in place of the saved checkbox.
+    var liveTranslationOverride: Bool?
     /// User-controlled pause for live translation (e.g. the speaker switched to
     /// the listener's native language). Distinct from `translationAuthPaused`,
     /// which is an error-driven stop. While paused, no API calls are made; on
