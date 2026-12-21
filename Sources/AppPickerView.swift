@@ -46,15 +46,25 @@ struct AppPickerView: View {
                 dismiss()
             }
         }
-        .onAppear {
-            if recorder.state == .idle {
-                recorder.loadAvailableApps()
-            } else if recorder.selectedApps.count > 1 {
-                isMultiSelectMode = true
-            }
-            appState.enableLiveTranslation = liveTranslationPref
-            modelManager.refresh()
+        .onAppear { prepareSession() }
+        // A Window scene can keep this view alive after dismiss() (it does when the
+        // picker dismisses itself on .recording), so onAppear may not run on reopen
+        // and the picker would sit at .idle forever. No-op when onAppear already ran.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let window = note.object as? NSWindow, window.title == "Record Audio",
+                  window.occlusionState.contains(.visible), recorder.state == .idle else { return }
+            prepareSession()
         }
+    }
+
+    private func prepareSession() {
+        if recorder.state == .idle {
+            recorder.loadAvailableApps()
+        } else if recorder.selectedApps.count > 1 {
+            isMultiSelectMode = true
+        }
+        appState.enableLiveTranslation = liveTranslationPref
+        modelManager.refresh()
     }
 
     // MARK: - Loading
