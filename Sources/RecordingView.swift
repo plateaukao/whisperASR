@@ -43,7 +43,7 @@ struct RecordingView: View {
         @Bindable var recorder = recorder
         return VStack(spacing: 0) {
             HStack {
-                Text(recorder.recordingSourceName)
+                Text(recorder.recordingSourceName + (recorder.tinyLanguage.map { " · " + TinyASRModels.name($0) } ?? ""))
                     .lineLimit(1)
                 Spacer()
                 Text(recorder.microphoneStatus)

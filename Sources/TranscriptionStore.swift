@@ -17,6 +17,7 @@ enum TranscriptionStore {
         let errorMessage: String?
         let translatedSegments: [String]?
         let translationLanguage: String?
+        let tinyLanguage: String?
         let exportedTextFileName: String?
         let minutesHTMLFragment: String?
         let minutesPromptName: String?
@@ -157,6 +158,7 @@ enum TranscriptionStore {
             errorMessage: errorMessage,
             translatedSegments: item.translatedSegments.isEmpty ? nil : item.translatedSegments,
             translationLanguage: item.translationLanguage,
+            tinyLanguage: item.tinyLanguage,
             exportedTextFileName: item.exportedTextFileName,
             minutesHTMLFragment: item.hasSavedMinutes ? item.minutesHTMLFragment : nil,
             minutesPromptName: item.hasSavedMinutes ? item.minutesPromptName : nil,
@@ -557,6 +559,7 @@ enum TranscriptionStore {
                     minutesPromptName: stored.minutesPromptName,
                     exportedMinutesFileName: stored.exportedMinutesFileName
                 )
+                item.tinyLanguage = stored.tinyLanguage
                 item.diarizationSourceSegments = stored.diarizationSourceSegments
                 return item
             }

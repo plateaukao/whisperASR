@@ -39,7 +39,7 @@ struct ModelDownloadView: View {
             Text("Speech Recognition Model Required")
                 .font(.headline)
 
-            Text("WhisperASR needs a speech recognition model to transcribe audio. Choose one to download — you can add more or switch later in Settings.")
+            Text("Choose a model for imported files. For TinyASR meetings, click Not Now and choose TinyASR in Record Audio.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
 

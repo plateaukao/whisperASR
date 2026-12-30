@@ -13,6 +13,78 @@ struct AppPickerView: View {
     @State private var modelManager = ModelManager.shared
     @AppStorage("liveTranslationPref") private var liveTranslationPref = false
 
+    @AppStorage("useTinyASRForMeetings") private var useTinyASR = false
+    @AppStorage("tinyASRMeetingLanguage") private var spokenLanguage = TinyASRModels.initialCode
+    @State private var readyLanguage: String?
+    @State private var checkingLanguage = false
+    @State private var preparationError: String?
+    @State private var downloadRequest: String?
+    @State private var attempt = 0
+
+    private var meetingOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Transcription", selection: $useTinyASR) {
+                Text("Use app settings").tag(false)
+                Text("TinyASR").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if useTinyASR {
+                Picker("Spoken language", selection: $spokenLanguage) {
+                    ForEach(TinyASRModels.languages, id: \.self) { code in
+                        Text(TinyASRModels.name(code)).tag(code)
+                    }
+                }
+                if checkingLanguage {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(downloadRequest == nil ? "Checking model…" : "Preparing model…")
+                    }
+                } else if readyLanguage == spokenLanguage {
+                    Label("Ready offline", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                } else if let pack = try? TinyASRModels.pack(for: spokenLanguage) {
+                    let bytes = pack.bytes + (TinyASRModels.vad.installed ? 0 : TinyASRModels.vad.bytes)
+                    Button(preparationError == nil ? "Download model (\(bytes / 1_000_000) MB)" : "Retry download") {
+                        downloadRequest = spokenLanguage
+                        attempt += 1
+                    }
+                    if let preparationError {
+                        Text(preparationError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .onDisappear { downloadRequest = nil }
+        .onChange(of: spokenLanguage) { _, _ in downloadRequest = nil }
+        .onChange(of: useTinyASR) { _, _ in downloadRequest = nil }
+        .task(id: [useTinyASR ? spokenLanguage : "", downloadRequest ?? "", String(attempt)]) {
+            let code = spokenLanguage
+            readyLanguage = nil
+            checkingLanguage = false
+            preparationError = nil
+            guard useTinyASR else { return }
+            guard let pack = try? TinyASRModels.pack(for: code) else {
+                spokenLanguage = TinyASRModels.initialCode
+                return
+            }
+            let requested = downloadRequest == code
+            guard requested || (pack.installed && TinyASRModels.vad.installed) else { return }
+            checkingLanguage = true
+            do {
+                try await TinyASRModels.prepare(code, repair: requested && pack.installed && TinyASRModels.vad.installed)
+                try Task.checkCancellation()
+                readyLanguage = code
+            } catch {
+                guard !Task.isCancelled else { return }
+                preparationError = error.localizedDescription
+            }
+            checkingLanguage = false
+        }
+    }
+
     var body: some View {
         @Bindable var appState = appState
         @Bindable var recorder = recorder
@@ -33,7 +105,7 @@ struct AppPickerView: View {
         }
         .frame(
             minWidth: 360, idealWidth: 420, maxWidth: .infinity,
-            minHeight: 400, idealHeight: 400, maxHeight: .infinity
+            minHeight: 480, idealHeight: 520, maxHeight: .infinity
         )
         .background(WindowPositioner())
         .onChange(of: appState.enableLiveTranscription) { _, newValue in
@@ -210,7 +282,9 @@ struct AppPickerView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
-            if appState.enableLiveTranscription {
+            meetingOptions
+
+            if appState.enableLiveTranscription && !useTinyASR {
                 HStack(spacing: 6) {
                     Text("Live model:")
                         .foregroundStyle(.secondary)
@@ -244,10 +318,11 @@ struct AppPickerView: View {
                 Spacer()
 
                 Button("Start Recording") {
-                    recorder.startRecording(live: appState.enableLiveTranscription)
+                    recorder.startRecording(live: appState.enableLiveTranscription,
+                                            tinyLanguage: useTinyASR ? spokenLanguage : nil)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!recorder.canStartRecording)
+                .disabled(!recorder.canStartRecording || (useTinyASR && readyLanguage != spokenLanguage))
             }
             .padding(12)
         }

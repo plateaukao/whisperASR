@@ -131,6 +131,7 @@ class TranscriptionItem: Identifiable {
     var transcriptionStartTime: Date?
     var translatedSegments: [String] = []
     var translationLanguage: String?
+    var tinyLanguage: String?
     var isTranslating: Bool = false
     /// True while a diarization pass is running for this item.
     var isDiarizing: Bool = false

@@ -78,13 +78,14 @@ class AppState {
         items.first { $0.id == selectedItemID }
     }
 
-    func addFile(url: URL, autoDiarize: Bool = false) {
+    func addFile(url: URL, autoDiarize: Bool = false, tinyLanguage: String? = nil) {
         guard !items.contains(where: { $0.fileURL == url }) else {
             selectedItemID = items.first { $0.fileURL == url }?.id
             return
         }
 
         let item = TranscriptionItem(fileURL: url)
+        item.tinyLanguage = tinyLanguage
         items.insert(item, at: 0)
         selectedItemID = item.id
         if autoDiarize {
@@ -137,8 +138,10 @@ class AppState {
     /// Add a file with pre-existing live transcription results (skip re-transcription).
     @discardableResult
     func addFileWithLiveResults(url: URL, segments: [TranscriptionSegment], fullText: String,
-                                translatedSegments: [String] = [], translationLanguage: String? = nil) -> TranscriptionItem {
+                                translatedSegments: [String] = [], translationLanguage: String? = nil,
+                                tinyLanguage: String? = nil) -> TranscriptionItem {
         let item = TranscriptionItem(fileURL: url)
+        item.tinyLanguage = tinyLanguage
         item.segments = segments
         item.fullText = fullText
         item.translatedSegments = translatedSegments
@@ -159,13 +162,14 @@ class AppState {
     func finishRecording(recorder: AudioRecorder) async {
         guard recorder.state == .recording else { return }
         recorder.state = .saving
+        let tinyLanguage = recorder.tinyLanguage
         let url = await recorder.stopRecording()
         await liveTranscriptionTask?.value
         recorder.disableLivePCM()
         let segments = transcript.segments
         let fullText = segments.map { $0.text }.joined()
         let hadLiveResults = isLiveTranscribing && !segments.isEmpty
-        let liveModelDiffers = !ModelManager.shared.liveFileName.isEmpty
+        let liveModelDiffers = tinyLanguage == nil && !ModelManager.shared.liveFileName.isEmpty
             && ModelManager.shared.liveFileName != ModelManager.shared.selectedFileName
         let refine = UserDefaults.standard.object(forKey: LiveRecordingPolicy.refineKey) as? Bool ?? true
         let keepLive = LiveRecordingPolicy.useLiveResult(hasResults: hadLiveResults,
@@ -194,15 +198,16 @@ class AppState {
         if let url {
             if keepLive {
                 addFileWithLiveResults(url: url, segments: segments, fullText: fullText,
-                                       translatedSegments: translations, translationLanguage: lang)
+                                       translatedSegments: translations, translationLanguage: lang, tinyLanguage: tinyLanguage)
             } else {
-                addFile(url: url, autoDiarize: DiarizationService.isSelectedModelDownloaded())
+                addFile(url: url, autoDiarize: DiarizationService.isSelectedModelDownloaded(),
+                        tinyLanguage: tinyLanguage)
             }
         } else if hadLiveResults {
             let item = addFileWithLiveResults(
                 url: URL(fileURLWithPath: "/unsaved-recording-\(UUID().uuidString)"),
                 segments: segments, fullText: fullText,
-                translatedSegments: translations, translationLanguage: lang)
+                translatedSegments: translations, translationLanguage: lang, tinyLanguage: tinyLanguage)
             item.fileName = "Recording \(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .short)) (audio not saved)"
             TranscriptionStore.save(item)
         }
@@ -423,9 +428,10 @@ class AppState {
         item.progress = 0
         item.transcriptionStartTime = Date()
 
+        let tinyLanguage = item.tinyLanguage
         Task.detached { [service] in
             do {
-                let result = try await service.transcribe(fileURL: item.fileURL) { progress in
+                let result = try await service.transcribe(fileURL: item.fileURL, tinyLanguage: tinyLanguage) { progress in
                     Task { @MainActor in
                         item.progress = progress
                     }
@@ -470,6 +476,11 @@ class AppState {
 
         liveTranscriptionTask = Task { [weak self] in
             guard let self else { return }
+
+            if let language = recorder.tinyLanguage {
+                await self.runTinyASR(recorder: recorder, language: language)
+                return
+            }
 
             // Pre-load the model and wait for it — avoids model loading latency on first chunk.
             // Surface load failures so the user isn't stuck at a silent "Waiting for audio...".
@@ -682,6 +693,60 @@ class AppState {
                 try? await Task.sleep(for: .milliseconds(250))
             }
             await stream?.unload()
+        }
+    }
+
+    /// One continuous TinyASR session, including silence. Feed each sample exactly once.
+    private func runTinyASR(recorder: AudioRecorder, language: String) async {
+        do {
+            let engine = try TinyASREngine(language: language)
+            var cursor = 0
+            var lastTranslation = Date.distantPast
+            while !Task.isCancelled {
+                let stopped = recorder.liveInputFinished
+                let total = recorder.accumulatedSampleCount
+                let end = min(cursor + 16000, total)
+                let final = stopped && end == total
+                if !final && end - cursor < 4000 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
+                let samples = recorder.getSamples(from: cursor, upTo: end)
+                guard samples.count == end - cursor else {
+                    throw TranscriptionError.processFailed("Missing audio for TinyASR.")
+                }
+                let events = try engine.stream(samples, finishing: final)
+                let elapsed = Date().timeIntervalSince(lastTranslation)
+                let queued = await MainActor.run {
+                    guard !Task.isCancelled else { return false }
+                    recorder.trimSamples(upTo: end)
+                    let transcript = self.transcript
+                    let previous = transcript.sealedCount
+                    transcript.applyTinyASR(events, finishing: final)
+                    self.throttledAutoSave()
+                    guard self.enableLiveTranslation && !final else { return false }
+                    let defaults = UserDefaults.standard
+                    guard !(defaults.string(forKey: "targetLanguage") ?? "").isEmpty,
+                          let limit = LiveRecordingPolicy.translationLimit(
+                            count: transcript.count, sealed: transcript.sealedCount,
+                            advanced: transcript.sealedCount > previous, clean: true,
+                            finalizedOnly: defaults.object(forKey: LiveRecordingPolicy.finalizedKey) as? Bool ?? true,
+                            elapsed: elapsed, fast: defaults.bool(forKey: LiveRecordingPolicy.fastTranslationKey))
+                    else { return false }
+                    self.enqueueLiveTranslation(through: limit)
+                    return true
+                }
+                if queued { lastTranslation = Date() }
+                cursor = end
+                if final { break }
+            }
+        } catch {
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                recorder.disableLivePCM()
+                self.liveError = "TinyASR stopped: \(error.localizedDescription)"
+                self.isLiveTranscribing = false
+            }
         }
     }
 

@@ -116,3 +116,23 @@ final class LiveTranscript {
                      translatedSegments: rows[start...].map(\.translation), translationLanguage: language)
     }
 }
+
+extension LiveTranscript {
+    /// TinyASR's partial replaces only the uncommitted suffix. Paragraph rewriting is disabled.
+    func applyTinyASR(_ events: [TinyASREngine.Event], finishing: Bool) {
+        for event in events {
+            switch event.type {
+            case "commit":
+                if let segment = TinyASREngine.segment(event.words ?? [], afterText: sealedCount > 0) {
+                    update([segment], seal: true)
+                }
+            case "partial":
+                let words = (event.open ?? []) + (event.tail ?? [])
+                let segment = TinyASREngine.segment(words, afterText: sealedCount > 0)
+                update(segment.map { [$0] } ?? [], seal: false)
+            default: break
+            }
+        }
+        if finishing { update([], seal: true) }
+    }
+}

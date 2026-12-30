@@ -25,7 +25,7 @@ struct ContentView: View {
             ModelDownloadView(isPresented: $showModelDownload)
         }
         .onAppear {
-            if !TranscriptionService.modelExists() {
+            if !TranscriptionService.modelExists() && !UserDefaults.standard.bool(forKey: "useTinyASRForMeetings") {
                 showModelDownload = true
             }
         }
