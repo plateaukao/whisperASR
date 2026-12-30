@@ -342,9 +342,11 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         state == .ready && (recordingSource == .system || !selectedApps.isEmpty)
     }
 
-    func startRecording(live: Bool) {
+    private(set) var tinyLanguage: String?
+
+    func startRecording(live: Bool, tinyLanguage: String? = nil) {
         guard canStartRecording else { return }
-        startRecording(apps: recordingSource == .system ? [] : selectedApps, live: live)
+        startRecording(apps: recordingSource == .system ? [] : selectedApps, live: live, tinyLanguage: tinyLanguage)
     }
 
     private func makeStream(display: SCDisplay, apps: [SCRunningApplication]) throws -> SCStream {
@@ -388,8 +390,9 @@ class AudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func startRecording(apps: [SCRunningApplication], live: Bool) {
+    func startRecording(apps: [SCRunningApplication], live: Bool, tinyLanguage: String? = nil) {
         guard state == .ready else { return }
+        self.tinyLanguage = tinyLanguage
         state = .starting
         error = nil
         meetingEnded = false

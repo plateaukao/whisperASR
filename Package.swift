@@ -14,6 +14,7 @@ let package = Package(
         .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", exact: "1.1.1"),
     ],
     targets: [
+        .binaryTarget(name: "CTinyASR", path: "Frameworks/CTinyASR.xcframework"),
         .binaryTarget(
             name: "CWhisper",
             path: "Frameworks/CWhisper.xcframework"
@@ -21,7 +22,7 @@ let package = Package(
         .executableTarget(
             name: "WhisperASR",
             dependencies: [
-                "CWhisper",
+                "CWhisper", "CTinyASR",
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "SpeakerKit", package: "argmax-oss-swift"),
                 .product(name: "FlyingFox", package: "FlyingFox"),

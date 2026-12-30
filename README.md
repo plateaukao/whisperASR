@@ -45,6 +45,16 @@ A native macOS app for audio transcription using [Breeze-ASR-25](https://github.
 - **Synced text highlighting** — the current sentence highlights as audio plays
 - **Click-to-seek** — click any segment to jump to that point in the audio
 
+### TinyASR for meetings
+
+![Recording setup with Polish selected](docs/screenshots/tinyasr.png)
+
+In **Record Audio**, choose **TinyASR** and set **Spoken language** before you start. Click **Download model** the first time you use a language pack. Once **Ready offline** appears, click **Start Recording**. The app remembers your selection. Choose **Use app settings** to return to the usual recording models.
+
+Each recording uses one spoken language. With **Live** enabled, the app keeps the finalized stream. With **Live** off or if streaming fails, the saved audio is transcribed in the selected language. Retrying a recording also uses that language. The translation target, imported files and local API keep their existing settings.
+
+The included Apple Silicon library is built from [TinyASR](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) (Apache 2.0). Run `bash Scripts/build_tinyasr.sh` with Rust 2024 edition support to rebuild it. The app downloads the selected model and shared [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) from the same revision, then caches them under `~/Library/Application Support/WhisperASR/Models/TinyASR/`.
+
 ### Models
 
 - **Downloadable model catalog** — download models in-app: Breeze-ASR-25 (best for Mandarin/Taiwanese-accented speech), NVIDIA Nemotron 3.5 Multilingual (~40 languages with native punctuation, runs on the Apple Neural Engine via Core ML), plus official whisper.cpp models from Tiny (78 MB) to Large v3 Turbo (1.6 GB)
@@ -163,7 +173,7 @@ Open **Settings** (Cmd+,) to configure:
 - **Speakers → Local speaker model** — choose SpeakerKit / Pyannote (Argmax's open-source community-1 pipeline), Nemotron 3 (up to eight speakers), full-recording Offline VBx (automatic speaker count), or legacy Pyannote / WeSpeaker. Nemotron downloads about 190 MB on first use; selecting VBx prepares its models immediately. All four run locally and keep their models cached. SpeakerKit downloads its models on first use and matches known voices using its own acoustic embeddings; no Argmax account or API key is required. Speaker turns split transcripts at word boundaries; re-transcribe older recordings to obtain word timings. Re-running diarization uses the original ASR segments. If splitting changes an existing translation's segments, translate again to regenerate it.
 - **Target Language** — choose a language to translate transcriptions into
 - **OpenAI Translation API** — only the API key is required; endpoint defaults to OpenAI, model defaults to `gpt-5.4`. Any OpenAI-compatible endpoint (including local models) works. Translation and meeting minutes use the selected model's default sampling settings, including reasoning models that reject explicit temperature values.
-- **Speech Recognition Models** — download, select, or delete models; the selected model is used for all transcription
+- **Speech Recognition Models** — download, select, or delete models; the selected model is used unless a recording overrides it
 - **Custom Model** — optional path to your own `ggml-*.bin` file, used when no downloaded model is selected
 
 ### Diarization checks

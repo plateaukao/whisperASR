@@ -85,10 +85,16 @@ final class TranscriptionService: @unchecked Sendable {
     /// Transcribe (or translate-to-English, when `translate` is true) an audio file.
     /// `language` is an optional ISO-639-1 code; nil/empty means auto-detect.
     func transcribe(fileURL: URL,
+                    tinyLanguage: String? = nil,
                     language: String? = nil,
                     translate: Bool = false,
                     onProgress: @escaping @Sendable (Double) -> Void) async throws -> TranscriptionResult {
         let samples = try await AudioLoader.loadSamples(url: fileURL)
+
+        if let tinyLanguage {
+            let engine = try TinyASREngine(language: tinyLanguage)
+            return try engine.transcribe(samples, progress: onProgress)
+        }
 
         if case .nemotron(let directory) = resolveEngine() {
             guard !translate else {
